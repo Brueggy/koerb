@@ -45,3 +45,9 @@ Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime,
 - Private, non-commercial project. Not affiliated with any of the supermarket chains; their names are used only to say whose prices are shown.
 - The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket.
 - The endpoint research builds on the open-source project [Heisse Preise](https://github.com/badlogic/heissepreise).
+
+## License
+
+Free to use, change and share for **non-commercial** purposes (personal use, hobby projects, study, research, charities, schools, public institutions), under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use is not allowed without permission.
+
+Required Notice: Copyright 2026 Brueggy (https://github.com/Brueggy/koerb)
