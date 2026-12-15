@@ -140,6 +140,30 @@ More rules:
 - **New lows:** "⬇ Tiefstpreis seit einem Jahr" (per item) and "⬇ Günstigster Korb seit einem Monat" (basket) only appear for periods the history fully covers. A price-drop notification gets the same note, e.g. "↓ Vollmilch … · Tiefstpreis seit einem Jahr".
 - The logic lives in `history/PriceStatistics.kt`, is pure, and is unit-tested. Phase 2 adds a chart on a product detail screen.
 
+### Older history: the Heisse Preise archive (checked 15.12.2026)
+
+Heisse Preise publishes its whole database every day as a GitHub release (`falknerdominik/heisse-preise-data`, `latest-canonical.tar.gz`). The archive is 17.7 MB to download and holds a 218 MB JSON array, one entry per product: `{store, id, name, price, priceHistory: [{date, price}], unavailable, …}`, prices in euros, newest first.
+
+| Chain | Products | History | Usable for Körb |
+|---|---|---|---|
+| BILLA | 20,051 (10,662 available) | **2017-04 → 14.12.2026, still daily** | ✅ IDs = our `sku`. Checked: live prices of 3 products match the archive exactly. Up to 141 changes per product |
+| SPAR | 33,194 | 2017-04 → **27.09.2026** (stopped when Spar renamed its search) | ✅ up to Sept 2026. IDs = `product-number`, same as `SparSource` |
+| HOFER | 6,520 | 2023-05 → 07.11.2025 | ⚠️ old shop IDs; would need name matching to today's products |
+| dm | 34,455 | 2023-05 → 29.07.2025 | ⚠️ IDs are GTINs, so matching is exact, but the data stops mid-2025 |
+| MPREIS / BIPA / Müller | | ends 2023–2025 | old only |
+| LIDL, PENNY | — | not in the archive | ❌ |
+
+A Billa-and-Spar-only extract (`id → [[date, cents]…]`) is about 1.4 MB + 1.0 MB gzipped.
+
+**Proposed import** (not built yet):
+- **Where it runs:** on the phone, only on Wi-Fi, as a background job. It runs when Billa or Spar products without imported history are in the basket, at most once a day.
+- **How:** stream through the archive (gzip → tar → JSON array) and keep only the basket items, so the 218 MB JSON is never held in memory.
+- **Storage:** a separate table `imported_prices(productKey, date, priceCents)`, which needs DB version 2 (an AutoMigration). The app's own observations stay untouched.
+- **Statistics:** `PriceStatistics` uses imported points only for the time before the app's own first observation.
+- **Labels:** the UI says where older data comes from ("Verlauf bis <date>: Heisse Preise").
+- **Safety:** imported points never trigger notifications.
+- **Alternative:** a daily GitHub Action builds the small per-chain extract, and phones download about 1.4 MB instead of 17.7 MB. Smaller and faster, but it republishes the shops' price data publicly (see the EU database-right risk in §7).
+
 **iPhone (later):** iOS doesn't allow a guaranteed background run at 07:15. `BGAppRefreshTask` runs when iOS decides, and the first-open refresh covers the rest. An exact 07:15 alert on iPhone would need a server sending push notifications.
 
 ## 7. Risks
@@ -192,6 +216,7 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
 - Android: exact alarm → expedited WorkManager job → notification, plus rescheduling after reboot, updates and time changes.
 - Barcode scan → Open Food Facts → cross-chain comparison.
 - Price history: change vs. last week / month / year and the lowest price, per item and for the whole basket, plus "Tiefstpreis seit …" in notifications.
+- Checked the Heisse Preise archive as a source of older history (§6): Billa history since 2017 is current, Spar's until 27.09.2026. The import isn't built yet.
 - Compose screens Suche (with scan), Korb and Einstellungen.
 
 **Checked on 15 Dec 2026, on this Mac:**
