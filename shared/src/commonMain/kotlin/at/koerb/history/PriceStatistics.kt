@@ -7,8 +7,12 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlin.time.Instant
 
-/** From [at] on, the product cost [price] (until the next point). [available] = false: not purchasable. */
-data class PricePoint(val at: Instant, val price: Cents, val available: Boolean = true)
+/**
+ * From [at] on, the product cost [price] (until the next point). [available] = false: not purchasable.
+ * [known] = false starts a stretch without data, e.g. between the end of an imported archive and Körb's own
+ * first price; such a point is never purchasable and is never used as a price.
+ */
+data class PricePoint(val at: Instant, val price: Cents, val available: Boolean = true, val known: Boolean = true)
 
 /** Comparison periods, counted back from now in calendar terms (Vienna time). */
 enum class Period(val label: String, val sinceText: String, private val amount: Int, private val unit: DateTimeUnit) {
@@ -28,10 +32,12 @@ data class PeriodStats(
     val change: Cents?,
     /** Lowest purchasable price within the period, now included. */
     val lowest: Cents?,
-    /** The history covers the whole period; if false, [lowest] only covers the part since tracking began. */
+    /** The history covers the whole period without gaps; if false, [lowest] only covers the known part. */
     val fullPeriod: Boolean,
     /** The current price is below every earlier price in the period (needs at least one earlier price). */
     val isNewLow: Boolean,
+    /** Part of the period has no data (see [PriceStats.gap]). */
+    val hasGap: Boolean = false,
 ) {
     /** Change in percent of [priceThen], rounded; null without a comparison. */
     val changePercent: Int?
@@ -48,6 +54,8 @@ data class PriceStats(
     val current: Cents?,
     val trackedSince: Instant?,
     val periods: List<PeriodStats>,
+    /** The newest stretch without data (start, end), if any. */
+    val gap: Pair<Instant, Instant>? = null,
 ) {
     operator fun get(period: Period): PeriodStats? = periods.firstOrNull { it.period == period }
 
@@ -75,16 +83,18 @@ object PriceStatistics {
         val history = points.filter { it.at <= now }.sortedBy { it.at }
         if (history.isEmpty()) return PriceStats.EMPTY
         val latest = history.last()
-        val current = latest.price.takeIf { latest.available }
+        val current = latest.price.takeIf { latest.available && latest.known }
 
         val stats = periods.map { period ->
             val start = period.startBefore(now, zone)
-            val fullPeriod = history.first().at <= start
             // the stretch that was running at `start` counts towards the period, as do all later ones
             val inEffectAtStart = history.lastOrNull { it.at <= start }
             val window = listOfNotNull(inEffectAtStart) + history.filter { it.at > start }
-            val purchasable = window.filter { it.available }
-            val priceThen = history.lastOrNull { it.at <= start && it.available }?.price
+            val hasGap = window.any { !it.known }
+            val fullPeriod = history.first().at <= start && !hasGap
+            val purchasable = window.filter { it.available && it.known }
+            // unavailable at `start`: the last price before counts, unless the history has a gap there
+            val priceThen = history.lastOrNull { it.at <= start && (it.available || !it.known) }?.takeIf { it.known }?.price
             val earlier = purchasable.filter { it !== latest }
 
             PeriodStats(
@@ -94,9 +104,13 @@ object PriceStatistics {
                 lowest = purchasable.minOfOrNull { it.price },
                 fullPeriod = fullPeriod,
                 isNewLow = current != null && earlier.isNotEmpty() && current < earlier.minOf { it.price },
+                hasGap = hasGap,
             )
         }
-        return PriceStats(current = current, trackedSince = history.first().at, periods = stats)
+        val gap = history.indices.lastOrNull { !history[it].known }?.let { i ->
+            history[i].at to (history.getOrNull(i + 1)?.at ?: now)
+        }
+        return PriceStats(current = current, trackedSince = history.first().at, periods = stats, gap = gap)
     }
 }
 
@@ -156,12 +170,15 @@ object BasketStatistics {
             .filterValues { it.isNotEmpty() }
         if (sorted.isEmpty()) return BasketStats.EMPTY
 
-        val purchasableNow = sorted.filterValues { it.last().available }
+        val purchasableNow = sorted.filterValues { it.last().available && it.last().known }
         val currentTotal = purchasableNow.values.takeIf { it.isNotEmpty() }?.let { lists -> Cents(lists.sumOf { it.last().price.value }) }
 
         val stats = periods.map { period ->
             val start = period.startBefore(now, zone)
-            val comparable = purchasableNow.filterValues { points -> points.lastOrNull { it.at <= start }?.available == true }
+            val comparable = purchasableNow.filterValues { points ->
+                val atStart = points.lastOrNull { it.at <= start }
+                atStart != null && atStart.available && atStart.known && points.none { !it.known && it.at > start }
+            }
             if (comparable.isEmpty()) {
                 return@map BasketPeriodStats(period, 0, null, null, null, wholeBasket = false, isNewLow = false)
             }

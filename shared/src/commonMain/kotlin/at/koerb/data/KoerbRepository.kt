@@ -3,8 +3,14 @@ package at.koerb.data
 import at.koerb.alerts.AlertMode
 import at.koerb.alerts.PriceSnapshot
 import at.koerb.alerts.WatchedItem
+import at.koerb.history.ArchiveMatch
+import at.koerb.history.ArchivePoint
 import at.koerb.history.BasketStatistics
 import at.koerb.history.BasketStats
+import at.koerb.history.HeissePreiseArchive
+import at.koerb.history.HistoryMerge
+import at.koerb.history.HistoryTarget
+import at.koerb.history.MatchKind
 import at.koerb.history.PricePoint
 import at.koerb.history.PriceStatistics
 import at.koerb.history.PriceStats
@@ -19,19 +25,39 @@ import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.datetime.LocalDate
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 data class BasketHistory(
     /** By product key. */
     val items: Map<String, PriceStats>,
     val basket: BasketStats,
+    /** Where older history came from, by product key (only products with imported history). */
+    val sources: Map<String, HistorySource> = emptyMap(),
 ) {
     companion object {
         val EMPTY = BasketHistory(emptyMap(), BasketStats.EMPTY)
     }
 }
+
+/** Imported history of one product: how it was matched and which days the archive covers. */
+data class HistorySource(val kind: MatchKind, val archiveName: String, val from: LocalDate, val until: LocalDate?)
+
+data class HistoryImportStatus(
+    val lastAttempt: Instant?,
+    val lastSuccess: Instant?,
+    val lastError: String?,
+    /** Last day the archive tracked each chain, from the newest import. */
+    val coverage: Map<Chain, LocalDate>,
+    val basketItems: Int,
+    val withHistory: Int,
+    val checkedWithout: Int,
+)
 
 /**
  * One product's observations (ordered by id) as price points. Only rows with the newest row's price scope
@@ -112,18 +138,137 @@ class KoerbRepository(
 
     fun observeHistory(productKey: String): Flow<List<PriceObservationEntity>> = dao.observeHistory(productKey)
 
-    /** Week / month / year comparison and lowest prices, per basket item and for the whole basket. */
-    fun observeBasketHistory(): Flow<BasketHistory> = dao.observeBasketHistory().map { rows ->
+    /**
+     * Week / month / year comparison and lowest prices, per basket item and for the whole basket. Imported
+     * archive history (Heisse Preise) fills in the time before Körb's own first price.
+     */
+    fun observeBasketHistory(): Flow<BasketHistory> = combine(
+        dao.observeBasketHistory(),
+        dao.observeImportedBasketPrices(),
+        dao.observeHistoryImports(),
+    ) { rows, imported, imports ->
         val now = clock.now()
-        val points = rows.groupBy { it.productKey }.mapValues { (_, itemRows) -> itemRows.toPricePoints() }
+        val importsByKey = imports.associateBy { it.productKey }
+        val importedByKey = imported.groupBy { it.productKey }
+        val points = rows.groupBy { it.productKey }.mapValues { (key, itemRows) ->
+            mergedPoints(itemRows, importedByKey[key].orEmpty(), importsByKey[key])
+        }
         BasketHistory(
             items = points.mapValues { (_, itemPoints) -> PriceStatistics.compute(itemPoints, now) },
             basket = BasketStatistics.compute(points, now),
+            sources = importedByKey.mapNotNull { (key, prices) ->
+                val entry = importsByKey[key] ?: return@mapNotNull null
+                val kind = entry.matchKind?.let { k -> MatchKind.entries.firstOrNull { it.name == k } } ?: return@mapNotNull null
+                val from = prices.minOfOrNull { it.epochDay } ?: return@mapNotNull null
+                key to HistorySource(kind, entry.archiveName.orEmpty(), LocalDate.fromEpochDays(from), entry.coverageEndEpochDay?.let(LocalDate::fromEpochDays))
+            }.toMap(),
         )
     }
 
-    suspend fun priceStats(productKey: String): PriceStats =
-        PriceStatistics.compute(dao.history(productKey).toPricePoints(), clock.now())
+    suspend fun priceStats(productKey: String): PriceStats = PriceStatistics.compute(
+        mergedPoints(dao.history(productKey), dao.importedPrices(productKey), dao.historyImport(productKey)),
+        clock.now(),
+    )
+
+    private fun mergedPoints(rows: List<PriceObservationEntity>, imported: List<ImportedPriceEntity>, entry: HistoryImportEntity?): List<PricePoint> =
+        HistoryMerge.merge(
+            archive = imported.map { ArchivePoint(LocalDate.fromEpochDays(it.epochDay), Cents(it.priceCents)) },
+            coverageEnd = entry?.coverageEndEpochDay?.let(LocalDate::fromEpochDays),
+            own = rows.toPricePoints(),
+        )
+
+    // --- imported history (Heisse Preise archive) ---
+
+    /**
+     * Basket products still to look up in the archive: never looked up, or looked up without a match more than
+     * [RECHECK_UNMATCHED] ago (the archive may have gained the product or chain since).
+     */
+    suspend fun pendingHistoryTargets(): List<HistoryTarget> {
+        val now = clock.now()
+        val imports = dao.historyImports().associateBy { it.productKey }
+        return basketSnapshot().filter { entry ->
+            val done = imports[entry.item.productKey] ?: return@filter true
+            done.matchKind == null && now - Instant.fromEpochMilliseconds(done.checkedAtEpochMs) > RECHECK_UNMATCHED
+        }.map { entry ->
+            HistoryTarget(
+                productKey = entry.item.productKey,
+                chain = entry.product.key.chain,
+                chainProductId = entry.product.key.chainProductId,
+                name = entry.product.name,
+                brand = entry.product.brand,
+                quantity = entry.product.quantity,
+                gtin = entry.product.gtin,
+                currentPrice = entry.latest?.priceCents?.let(::Cents),
+            )
+        }
+    }
+
+    /** A download is worth it: products of chains the archive covers are waiting, and the last try is long enough ago. */
+    suspend fun isHistoryImportDue(force: Boolean = false): Boolean {
+        val waiting = pendingHistoryTargets().any { it.chain in HeissePreiseArchive.CHAINS_WITH_HISTORY }
+        if (!waiting) return false
+        if (force) return true
+        val last = dao.setting(KEY_HISTORY_ATTEMPT)?.toLongOrNull()?.let(Instant::fromEpochMilliseconds) ?: return true
+        val failed = dao.setting(KEY_HISTORY_ERROR) != null
+        return clock.now() - last >= if (failed) RETRY_AFTER_ERROR else MIN_IMPORT_INTERVAL
+    }
+
+    suspend fun markHistoryAttempt(error: String?) {
+        val now = clock.now().toEpochMilliseconds().toString()
+        dao.putSetting(SettingEntity(KEY_HISTORY_ATTEMPT, now))
+        if (error == null) {
+            dao.putSetting(SettingEntity(KEY_HISTORY_SUCCESS, now))
+            dao.deleteSetting(KEY_HISTORY_ERROR)
+        } else {
+            dao.putSetting(SettingEntity(KEY_HISTORY_ERROR, error.take(200)))
+        }
+    }
+
+    /** Stores the matches and marks every looked-up product as done, matched or not. */
+    suspend fun saveHistoryImport(checked: List<HistoryTarget>, matches: Map<String, ArchiveMatch>, coverage: Map<Chain, LocalDate>) {
+        val now = clock.now().toEpochMilliseconds()
+        checked.forEach { target ->
+            val match = matches[target.productKey]
+            dao.replaceImportedHistory(
+                HistoryImportEntity(
+                    productKey = target.productKey,
+                    matchKind = match?.kind?.name,
+                    archiveId = match?.archiveId,
+                    archiveName = match?.archiveName,
+                    coverageEndEpochDay = coverage[target.chain]?.toEpochDays(),
+                    checkedAtEpochMs = now,
+                ),
+                match?.history.orEmpty().map { ImportedPriceEntity(target.productKey, it.date.toEpochDays(), it.price.value) },
+            )
+        }
+        if (coverage.isNotEmpty()) {
+            dao.putSetting(SettingEntity(KEY_HISTORY_COVERAGE, coverage.entries.joinToString(";") { (chain, day) -> "${chain.name}=$day" }))
+        }
+    }
+
+    fun observeHistoryImportStatus(): Flow<HistoryImportStatus> = combine(
+        dao.observeSetting(KEY_HISTORY_ATTEMPT),
+        dao.observeSetting(KEY_HISTORY_SUCCESS),
+        dao.observeSetting(KEY_HISTORY_ERROR),
+        dao.observeSetting(KEY_HISTORY_COVERAGE),
+        combine(dao.observeBasket(), dao.observeHistoryImports()) { basket, imports -> basket to imports },
+    ) { attempt, success, error, coverage, (basket, imports) ->
+        val inBasket = basket.map { it.productKey }.toSet()
+        val relevant = imports.filter { it.productKey in inBasket }
+        HistoryImportStatus(
+            lastAttempt = attempt?.toLongOrNull()?.let(Instant::fromEpochMilliseconds),
+            lastSuccess = success?.toLongOrNull()?.let(Instant::fromEpochMilliseconds),
+            lastError = error,
+            coverage = coverage.orEmpty().split(';').mapNotNull { part ->
+                val chain = Chain.entries.firstOrNull { it.name == part.substringBefore('=') } ?: return@mapNotNull null
+                val day = runCatching { LocalDate.parse(part.substringAfter('=')) }.getOrNull() ?: return@mapNotNull null
+                chain to day
+            }.toMap(),
+            basketItems = inBasket.size,
+            withHistory = relevant.count { it.matchKind != null },
+            checkedWithout = relevant.count { it.matchKind == null },
+        )
+    }
 
     suspend fun basketSnapshot(): List<BasketEntry> = dao.basketItems().mapNotNull { item ->
         val product = dao.product(item.productKey)?.toProduct() ?: return@mapNotNull null
@@ -168,6 +313,19 @@ class KoerbRepository(
         val DEFAULT_BUNDESLAND = Bundesland.WIEN
         private const val KEY_BUNDESLAND = "bundesland"
         private const val KEY_LAST_REFRESH = "last_successful_refresh"
+        private const val KEY_HISTORY_ATTEMPT = "history_import_attempt"
+        private const val KEY_HISTORY_SUCCESS = "history_import_success"
+        private const val KEY_HISTORY_ERROR = "history_import_error"
+        private const val KEY_HISTORY_COVERAGE = "history_import_coverage"
+
+        /** At most one archive download (17.7 MB) per day. */
+        val MIN_IMPORT_INTERVAL = 20.hours
+
+        /** After a failed download or import. */
+        val RETRY_AFTER_ERROR = 1.hours
+
+        /** Products the archive didn't have are looked up again after this long, with the next download. */
+        val RECHECK_UNMATCHED = 30.days
         private fun storeKey(chain: Chain) = "store_id_${chain.name}"
         private fun String.toBundesland(): Bundesland? = runCatching { Bundesland.valueOf(this) }.getOrNull()
     }

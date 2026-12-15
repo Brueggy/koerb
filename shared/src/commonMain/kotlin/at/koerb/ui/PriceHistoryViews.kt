@@ -5,18 +5,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import at.koerb.AppContainer
+import at.koerb.PlatformActions
+import at.koerb.data.HistorySource
 import at.koerb.history.BasketStats
+import at.koerb.history.HeissePreiseArchive
+import at.koerb.history.MatchKind
 import at.koerb.history.Period
 import at.koerb.history.PriceStats
 import at.koerb.history.formatChange
 import at.koerb.model.Cents
+import at.koerb.model.Chain
 import at.koerb.refresh.RefreshPolicy
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.abs
@@ -75,6 +88,7 @@ internal fun ItemHistory(stats: PriceStats) {
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         stats.newLow?.let { NewLowBadge("Tiefstpreis ${it.sinceText}") }
         val since = stats.trackedSince?.let { "seit ${formatDate(it)}" }
+        val gap = stats.gap?.let { (from, to) -> "Lücke ${formatDate(from)}–${formatDate(to)}" }
         PeriodGrid(
             stats.periods.map { p ->
                 PeriodCell(
@@ -82,7 +96,11 @@ internal fun ItemHistory(stats: PriceStats) {
                     change = p.change,
                     percent = p.changePercent,
                     lowest = p.lowest,
-                    note = if (!p.fullPeriod) since else null,
+                    note = when {
+                        p.hasGap -> gap
+                        !p.fullPeriod -> since
+                        else -> null
+                    },
                 )
             },
             showPercent = false,
@@ -128,7 +146,58 @@ private fun formatPercent(percent: Int): String = when {
     else -> "±0 %"
 }
 
+/** "12.12." this year, "05.04.2017" otherwise. */
 internal fun formatDate(instant: Instant): String {
     val t = instant.toLocalDateTime(RefreshPolicy.ZONE)
-    return "${t.day.toString().padStart(2, '0')}.${t.month.number.toString().padStart(2, '0')}."
+    val thisYear = kotlin.time.Clock.System.now().toLocalDateTime(RefreshPolicy.ZONE).year
+    val dayMonth = "${t.day.toString().padStart(2, '0')}.${t.month.number.toString().padStart(2, '0')}."
+    return if (t.year == thisYear) dayMonth else "$dayMonth${t.year}"
 }
+
+/** Under a basket item: where its older prices come from. Name matches show the archive's name to check. */
+@Composable
+internal fun HistorySourceNote(source: HistorySource) {
+    val text = buildString {
+        append("Verlauf ab ${formatDay(source.from)} von Heisse Preise")
+        source.until?.let { append(" (bis ${formatDay(it)})") }
+        if (source.kind == MatchKind.NAME) append(" · zugeordnet über Name und Größe: „${source.archiveName}“")
+    }
+    Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Einstellungen: status of the Heisse Preise import and a button to load it now. */
+@Composable
+internal fun HistoryImportSettings(container: AppContainer, platform: PlatformActions) {
+    val status by remember { container.repository.observeHistoryImportStatus() }.collectAsState(initial = null)
+    var requested by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp)) {
+        Text("Älterer Preisverlauf", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Preise von vor dem Hinzufügen kommen aus dem öffentlichen Archiv von Heisse Preise (heisse-preise.io). " +
+                "Körb lädt es (ca. 18 MB) nur im WLAN, höchstens einmal am Tag und nur, wenn neue Produkte im Korb sind. " +
+                "Behalten wird nur der Verlauf deiner Korb-Produkte.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val s = status
+        if (s != null) {
+            val lines = buildList {
+                add("Zuletzt geladen: " + (s.lastSuccess?.let(::formatLocal) ?: "noch nie"))
+                if (s.basketItems > 0) add("${s.withHistory} von ${s.basketItems} Korb-Produkten mit älterem Verlauf")
+                s.lastError?.let { add("Letzter Versuch fehlgeschlagen: $it") }
+                if (s.coverage.isNotEmpty()) {
+                    add("Archiv reicht: " + s.coverage.entries.sortedBy { it.key.ordinal }.joinToString(" · ") { (chain, day) -> "${chain.displayName} bis ${formatDay(day)}" })
+                }
+                val without = Chain.entries.filter { it !in HeissePreiseArchive.CHAINS_WITH_HISTORY }
+                add("Kein Archiv für ${without.joinToString { it.displayName }}: Verlauf ab dem Tag, an dem das Produkt in den Korb kommt.")
+            }
+            lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+        }
+        OutlinedButton(
+            onClick = { platform.requestHistoryImport(force = true); requested = true },
+            modifier = Modifier.padding(top = 8.dp),
+        ) { Text(if (requested) "Wird im WLAN geladen …" else "Jetzt laden (nur WLAN)") }
+    }
+}
+
+private fun formatDay(day: LocalDate): String =
+    "${day.day.toString().padStart(2, '0')}.${day.month.number.toString().padStart(2, '0')}.${day.year}"

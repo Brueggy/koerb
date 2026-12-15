@@ -155,14 +155,24 @@ Heisse Preise publishes its whole database every day as a GitHub release (`falkn
 
 A Billa-and-Spar-only extract (`id → [[date, cents]…]`) is about 1.4 MB + 1.0 MB gzipped.
 
-**Proposed import** (not built yet):
-- **Where it runs:** on the phone, only on Wi-Fi, as a background job. It runs when Billa or Spar products without imported history are in the basket, at most once a day.
-- **How:** stream through the archive (gzip → tar → JSON array) and keep only the basket items, so the 218 MB JSON is never held in memory.
-- **Storage:** a separate table `imported_prices(productKey, date, priceCents)`, which needs DB version 2 (an AutoMigration). The app's own observations stay untouched.
-- **Statistics:** `PriceStatistics` uses imported points only for the time before the app's own first observation.
-- **Labels:** the UI says where older data comes from ("Verlauf bis <date>: Heisse Preise").
-- **Safety:** imported points never trigger notifications.
-- **Alternative:** a daily GitHub Action builds the small per-chain extract, and phones download about 1.4 MB instead of 17.7 MB. Smaller and faster, but it republishes the shops' price data publicly (see the EU database-right risk in §7).
+**The import (built 15.12.2026, decided: on the phone):**
+- **When:** an Android WorkManager job, only on Wi-Fi, with the battery not low and enough storage. It runs at most once a day (after a failure: an hour later), and only when basket products of chains the archive covers have never been looked up. It is checked on app open, after the daily refresh and after "+ Korb". Einstellungen has a "Jetzt laden" button.
+- **How** (`history/`): `HistoryImporter` downloads to the cache folder. `HeissePreiseArchive` streams gzip → tar → JSON array item by item, defensively; one broken item doesn't stop it. The file is deleted afterwards. The whole archive (277,133 items) takes 2.1 s on a Mac JVM; a phone will be slower but well within WorkManager's 10 minutes.
+- **Matching, for every chain** (`ArchiveMatcher`):
+  - BILLA and SPAR only by their own product numbers.
+  - dm (and any product with a known barcode) by GTIN.
+  - HOFER, MPREIS and every other chain by same chain, nearly the same name and the same pack size; without a known size the names must be almost equal.
+  - A match is dropped if its newest price is less than half or more than double Körb's price, which catches per-kg vs. per-pack mix-ups.
+  - Checked against the real archive: Bresso (Billa, 141 points since 2017), a Spar gin (id), dm eye pads (GTIN) and Hofer garlic 400 g (name) all match, and a Lidl product correctly doesn't.
+- **Lidl, Penny, Sutterlüty:** no public history found (Heisse Preise dropped Lidl and Penny; the Internet Archive has only scattered Lidl product pages and no Penny prices). Their history starts the day the product goes into the basket. They are looked up again with the next download after 30 days, in case the archive gains them.
+- **Storage:** DB version 2 (AutoMigration) adds `imported_prices(productKey, epochDay, priceCents)` and `history_imports` (one row per product looked up, matched or not, with the match kind, the archive's name and the chain's last archive day). Körb's own observations stay untouched.
+- **Statistics:** `HistoryMerge` uses archive points only before Körb's own first price. If the archive stopped tracking the chain more than 3 days before that (Spar: 27.09.2026), the stretch in between is a gap.
+  - A period that starts in a gap gets no "then" price.
+  - A period that contains a gap isn't "full", so no "Tiefstpreis seit einem Jahr".
+  - Items with a gap are left out of the basket comparison for that period.
+- **Labels:** each basket item says "Verlauf ab … von Heisse Preise (bis …)". Name matches also show the archive's product name, so the user can check it. Einstellungen shows the last load, how many items have history, the archive's reach per chain, and which chains have none.
+- **Safety:** imported points never trigger notifications. They only feed the statistics, including "Tiefstpreis seit …".
+- **Not chosen:** a daily GitHub Action that builds a small per-chain extract (about 1.4 MB instead of 17.7 MB). It would be smaller and faster, but it republishes the shops' price data publicly (see the EU database-right risk in §7).
 
 **iPhone (later):** iOS doesn't allow a guaranteed background run at 07:15. `BGAppRefreshTask` runs when iOS decides, and the first-open refresh covers the rest. An exact 07:15 alert on iPhone would need a server sending push notifications.
 
@@ -216,7 +226,7 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
 - Android: exact alarm → expedited WorkManager job → notification, plus rescheduling after reboot, updates and time changes.
 - Barcode scan → Open Food Facts → cross-chain comparison.
 - Price history: change vs. last week / month / year and the lowest price, per item and for the whole basket, plus "Tiefstpreis seit …" in notifications.
-- Checked the Heisse Preise archive as a source of older history (§6): Billa history since 2017 is current, Spar's until 27.09.2026. The import isn't built yet.
+- Older history from the Heisse Preise archive (§6): on-phone, Wi-Fi-only import with matching for every chain (id, barcode, or name + size), gaps marked, DB version 2. Tested against the real archive (277,133 items, 2.1 s on the Mac). Not yet run on a phone.
 - Compose screens Suche (with scan), Korb and Einstellungen.
 
 **Checked on 15 Dec 2026, on this Mac:**

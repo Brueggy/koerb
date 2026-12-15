@@ -41,6 +41,7 @@ import at.koerb.ChainSearchResult
 import at.koerb.PlatformActions
 import at.koerb.data.BasketHistory
 import at.koerb.data.BasketRow
+import at.koerb.data.HistorySource
 import at.koerb.history.PriceStats
 import at.koerb.data.KoerbRepository
 import at.koerb.model.BaseUnit
@@ -89,7 +90,7 @@ fun App(container: AppContainer, platform: PlatformActions) {
                 when (tab) {
                     Tab.SEARCH -> SearchScreen(container, platform)
                     Tab.BASKET -> BasketScreen(container, platform)
-                    Tab.SETTINGS -> SettingsScreen(container)
+                    Tab.SETTINGS -> SettingsScreen(container, platform)
                 }
             }
         }
@@ -128,6 +129,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
         scope.launch {
             container.repository.addToBasket(offer)
             message = "Im Korb: ${offer.product.name}"
+            platform.requestHistoryImport()
         }
     }
 
@@ -282,6 +284,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                 BasketRowCard(
                     row,
                     stats = history.items[row.productKey],
+                    source = history.sources[row.productKey],
                     onRemove = { scope.launch { container.repository.removeFromBasket(row.productKey) } },
                 )
             }
@@ -290,7 +293,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
 }
 
 @Composable
-private fun BasketRowCard(row: BasketRow, stats: PriceStats?, onRemove: () -> Unit) {
+private fun BasketRowCard(row: BasketRow, stats: PriceStats?, source: HistorySource?, onRemove: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -313,6 +316,7 @@ private fun BasketRowCard(row: BasketRow, stats: PriceStats?, onRemove: () -> Un
                 }
             }
             stats?.let { ItemHistory(it) }
+            source?.let { HistorySourceNote(it) }
         }
     }
 }
@@ -320,7 +324,7 @@ private fun BasketRowCard(row: BasketRow, stats: PriceStats?, onRemove: () -> Un
 // ---------------------------------------------------------------- Einstellungen
 
 @Composable
-private fun SettingsScreen(container: AppContainer) {
+private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
     val scope = rememberCoroutineScope()
     val stored by remember { container.repository.observeBundesland() }.collectAsState(initial = null)
     val bundesland = stored ?: KoerbRepository.DEFAULT_BUNDESLAND
@@ -366,6 +370,7 @@ private fun SettingsScreen(container: AppContainer) {
                 Text("Filialauswahl nach Bundesland kommt in Phase 2.", style = MaterialTheme.typography.bodySmall)
             }
         }
+        item { HistoryImportSettings(container, platform) }
     }
 }
 

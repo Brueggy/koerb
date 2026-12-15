@@ -13,6 +13,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day.
 - **Notifications** when a price drops, rises, reaches your target price, or hits a new low ("Tiefstpreis seit einem Jahr").
 - **Price history:** the change against last week / month / year and the lowest price in each period, for every item **and for the whole basket**.
+- **Older history:** prices from before an item was added come from the public [Heisse Preise](https://heisse-preise.io) archive. It is downloaded on the phone, only on Wi-Fi and at most once a day, and only the basket's history is kept. It goes back to 2017 for Billa and Spar, plus older data for dm, Hofer and MPreis. Lidl and Penny have no archive, so their history starts when the item goes into the basket.
 - **Bundesland filter:** chains without stores in your Bundesland are hidden; Billa can use a specific store's prices.
 
 ## Shop connections (as of 15 Dec 2026)

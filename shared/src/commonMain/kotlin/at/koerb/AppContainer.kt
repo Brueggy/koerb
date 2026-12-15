@@ -3,6 +3,7 @@ package at.koerb
 import at.koerb.alerts.PriceChangeDetector
 import at.koerb.data.KoerbDatabase
 import at.koerb.data.KoerbRepository
+import at.koerb.history.HistoryImporter
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.SourceStatus
@@ -39,6 +40,7 @@ class AppContainer(
     val search = SearchService(sources, repository)
     val scanCompare = ScanCompareService(search, OpenFoodFactsClient(http))
     val refresher = BasketRefresher(repository, sources, PriceChangeDetector(), clock)
+    val historyImporter = HistoryImporter(repository, http)
 }
 
 /** What the shared UI needs from the platform (Android now, iOS later). */
@@ -48,6 +50,12 @@ interface PlatformActions {
 
     /** Open the camera barcode scanner; returns the scanned code, or null if cancelled/unavailable. */
     suspend fun scanBarcode(): String?
+
+    /**
+     * Load older price history for the basket in the background (Android: WorkManager, Wi-Fi only).
+     * [force] skips the once-a-day limit (button in Einstellungen).
+     */
+    fun requestHistoryImport(force: Boolean = false)
 }
 
 data class ChainSearchResult(val chain: Chain, val offers: List<Offer>, val error: String? = null)

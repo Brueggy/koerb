@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import at.koerb.PlatformActions
+import at.koerb.android.refresh.HistoryWork
 import at.koerb.android.refresh.RefreshWork
 import at.koerb.refresh.RefreshPolicy
 import at.koerb.ui.App
@@ -29,6 +30,13 @@ class MainActivity : ComponentActivity() {
         val platform = object : PlatformActions {
             override fun requestRefresh() = RefreshWork.enqueueNow(this@MainActivity)
             override suspend fun scanBarcode(): String? = BarcodeScanner.scan(this@MainActivity)
+            override fun requestHistoryImport(force: Boolean) {
+                if (force) {
+                    HistoryWork.enqueue(this@MainActivity, force = true)
+                } else {
+                    lifecycleScope.launch { HistoryWork.enqueueIfDue(this@MainActivity) }
+                }
+            }
         }
         setContent { App(koerb, platform) }
     }
@@ -40,6 +48,7 @@ class MainActivity : ComponentActivity() {
             if (RefreshPolicy.isRefreshDue(koerb.repository.lastSuccessfulRefresh(), Clock.System.now())) {
                 RefreshWork.enqueueNow(this@MainActivity)
             }
+            HistoryWork.enqueueIfDue(this@MainActivity)
         }
     }
 }

@@ -1,15 +1,18 @@
 package at.koerb.data
 
+import androidx.room.AutoMigration
 import androidx.room.ConstructedBy
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
+import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +61,27 @@ data class BasketItemEntity(
     val targetPriceCents: Long?,
     /** Refreshes in a row in which the shop didn't return the product. */
     val missCount: Int,
+)
+
+/** Older prices from the Heisse Preise archive; one row per price change (date = day the archive saw it). */
+@Entity(tableName = "imported_prices", primaryKeys = ["productKey", "epochDay"])
+data class ImportedPriceEntity(
+    val productKey: String,
+    val epochDay: Long,
+    val priceCents: Long,
+)
+
+/** One row per basket product the archive was searched for, matched or not (so it isn't downloaded again for it). */
+@Entity(tableName = "history_imports")
+data class HistoryImportEntity(
+    @PrimaryKey val productKey: String,
+    /** MatchKind name, or null if the archive had nothing. */
+    val matchKind: String?,
+    val archiveId: String?,
+    val archiveName: String?,
+    /** Last day the archive still tracked the chain (epoch day), at import time. */
+    val coverageEndEpochDay: Long?,
+    val checkedAtEpochMs: Long,
 )
 
 @Entity(tableName = "settings")
@@ -144,6 +168,44 @@ interface KoerbDao {
     )
     fun observeBasket(): Flow<List<BasketRow>>
 
+    @Query(
+        """
+        SELECT i.* FROM imported_prices i
+        JOIN basket_items b ON b.productKey = i.productKey
+        ORDER BY i.productKey, i.epochDay
+        """,
+    )
+    fun observeImportedBasketPrices(): Flow<List<ImportedPriceEntity>>
+
+    @Query("SELECT * FROM imported_prices WHERE productKey = :productKey ORDER BY epochDay")
+    suspend fun importedPrices(productKey: String): List<ImportedPriceEntity>
+
+    @Query("SELECT * FROM history_imports")
+    fun observeHistoryImports(): Flow<List<HistoryImportEntity>>
+
+    @Query("SELECT * FROM history_imports WHERE productKey = :productKey")
+    suspend fun historyImport(productKey: String): HistoryImportEntity?
+
+    @Query("SELECT * FROM history_imports")
+    suspend fun historyImports(): List<HistoryImportEntity>
+
+    @Query("DELETE FROM imported_prices WHERE productKey = :productKey")
+    suspend fun deleteImportedPrices(productKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertImportedPrices(prices: List<ImportedPriceEntity>)
+
+    @Upsert
+    suspend fun upsertHistoryImport(entry: HistoryImportEntity)
+
+    /** Replaces a product's imported history in one transaction. */
+    @Transaction
+    suspend fun replaceImportedHistory(entry: HistoryImportEntity, prices: List<ImportedPriceEntity>) {
+        deleteImportedPrices(entry.productKey)
+        if (prices.isNotEmpty()) insertImportedPrices(prices)
+        upsertHistoryImport(entry)
+    }
+
     @Query("SELECT value FROM settings WHERE name = :name")
     suspend fun setting(name: String): String?
 
@@ -158,8 +220,12 @@ interface KoerbDao {
 }
 
 @Database(
-    entities = [ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class],
-    version = 1,
+    entities = [
+        ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class,
+        ImportedPriceEntity::class, HistoryImportEntity::class,
+    ],
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)], // 2: imported_prices, history_imports
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)
 abstract class KoerbDatabase : RoomDatabase() {
