@@ -1,0 +1,99 @@
+package at.koerb.model
+
+import kotlin.math.roundToLong
+
+/** Units after normalisation: weights in grams, volumes in millilitres, everything else in pieces. */
+enum class BaseUnit(val label: String, val unitPriceBasis: String, val basisAmount: Double) {
+    GRAM("g", "kg", 1000.0),
+    MILLILITER("ml", "l", 1000.0),
+    PIECE("Stk", "Stk", 1.0),
+}
+
+data class Quantity(val amount: Double, val unit: BaseUnit) {
+    /** Grundpreis (price per kg / l / Stk), or null if the amount is unusable. */
+    fun unitPrice(price: Cents): UnitPrice? {
+        if (amount <= 0.0) return null
+        val perBasis = price.value * unit.basisAmount / amount
+        return UnitPrice(Cents(perBasis.roundToLong()), unit.unitPriceBasis)
+    }
+
+    fun label(): String {
+        val (value, unitLabel) = when {
+            unit == BaseUnit.GRAM && amount >= 1000 -> amount / 1000 to "kg"
+            unit == BaseUnit.MILLILITER && amount >= 1000 -> amount / 1000 to "l"
+            else -> amount to unit.label
+        }
+        val number = if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString().replace('.', ',')
+        return "$number $unitLabel"
+    }
+}
+
+data class UnitPrice(val price: Cents, val basis: String) {
+    fun format(): String = "${price.format()}/$basis"
+}
+
+/**
+ * Parses package sizes as the Austrian shops write them: "1 l", "500 g", "6 x 0,5 l", "1,5kg",
+ * "25 dag", "10 Stück", "per kg". Looks at the end of the text, so whole product names work too.
+ */
+object QuantityParser {
+    private val units: Map<String, Pair<BaseUnit, Double>> = mapOf(
+        "mg" to (BaseUnit.GRAM to 0.001),
+        "g" to (BaseUnit.GRAM to 1.0),
+        "gr" to (BaseUnit.GRAM to 1.0),
+        "dag" to (BaseUnit.GRAM to 10.0),
+        "kg" to (BaseUnit.GRAM to 1000.0),
+        "ml" to (BaseUnit.MILLILITER to 1.0),
+        "cl" to (BaseUnit.MILLILITER to 10.0),
+        "dl" to (BaseUnit.MILLILITER to 100.0),
+        "l" to (BaseUnit.MILLILITER to 1000.0),
+        "lt" to (BaseUnit.MILLILITER to 1000.0),
+        "liter" to (BaseUnit.MILLILITER to 1000.0),
+        "stk" to (BaseUnit.PIECE to 1.0),
+        "stück" to (BaseUnit.PIECE to 1.0),
+        "stueck" to (BaseUnit.PIECE to 1.0),
+        "pkg" to (BaseUnit.PIECE to 1.0),
+        "packung" to (BaseUnit.PIECE to 1.0),
+        "pa" to (BaseUnit.PIECE to 1.0),
+        "beutel" to (BaseUnit.PIECE to 1.0),
+        "bund" to (BaseUnit.PIECE to 1.0),
+        "fl" to (BaseUnit.PIECE to 1.0),
+        "portion" to (BaseUnit.PIECE to 1.0),
+        "rolle" to (BaseUnit.PIECE to 1.0),
+        "rollen" to (BaseUnit.PIECE to 1.0),
+        "blatt" to (BaseUnit.PIECE to 1.0),
+        "wg" to (BaseUnit.PIECE to 1.0),
+        "waschgang" to (BaseUnit.PIECE to 1.0),
+        "waschgänge" to (BaseUnit.PIECE to 1.0),
+    )
+
+    private val unitAlternation = units.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+    private const val NUMBER = """\d+(?:[.,]\d+)?"""
+
+    private val multipack = Regex("""($NUMBER)\s*[x×]\s*($NUMBER)\s*($unitAlternation)\.?\s*$""", RegexOption.IGNORE_CASE)
+    private val single = Regex("""($NUMBER)\s*($unitAlternation)\.?\s*$""", RegexOption.IGNORE_CASE)
+    private val perUnit = Regex("""(?:per|pro|je)\s+($unitAlternation)\.?\s*$""", RegexOption.IGNORE_CASE)
+
+    fun parse(text: String): Quantity? {
+        val input = text.trim()
+        multipack.find(input)?.let { m ->
+            val count = m.groupValues[1].toNumber() ?: return null
+            val each = m.groupValues[2].toNumber() ?: return null
+            return of(count * each, m.groupValues[3])
+        }
+        single.find(input)?.let { m ->
+            val amount = m.groupValues[1].toNumber() ?: return null
+            return of(amount, m.groupValues[2])
+        }
+        perUnit.find(input)?.let { m -> return of(1.0, m.groupValues[1]) }
+        return null
+    }
+
+    /** Builds a quantity from an amount and a raw unit string as delivered by an API ("kg", "Stk", ...). */
+    fun of(amount: Double, rawUnit: String): Quantity? {
+        val (unit, factor) = units[rawUnit.trim().trimEnd('.').lowercase()] ?: return null
+        return Quantity(amount * factor, unit)
+    }
+
+    private fun String.toNumber(): Double? = replace(',', '.').toDoubleOrNull()
+}

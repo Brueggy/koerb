@@ -1,0 +1,30 @@
+# Körb — notes for Claude sessions
+
+Read `PLAN.md` first: decisions, data sources, phases, and which model does which phase.
+
+## Build & test
+
+```bash
+./gradlew :shared:testAndroidHostTest   # shared unit tests (JVM)
+./gradlew :androidApp:lintDebug         # must stay at 0 errors
+./gradlew :androidApp:assembleDebug     # APK -> androidApp/build/outputs/apk/debug/
+```
+
+- JDK 17. `ANDROID_HOME` points to the Homebrew command-line tools; AGP downloads missing SDK platforms itself.
+- compileSdk is 37.2 (`compileSdk { version = release(37) { minorApiLevel = 2 } }`), because Compose Material 3 1.5 requires it. targetSdk is 36 on purpose until the app has run on a phone.
+- If dependency downloads fail with DNS errors ("nodename nor servname"), a long-running Gradle daemon is holding a stale lookup: retry with `--no-daemon`.
+- iOS targets are declared but need Xcode, which isn't installed yet (Phase 6). Don't run iOS tasks.
+
+## Layout
+
+- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `scan/`, `ui/` (Compose Multiplatform).
+- `androidApp/` (`at.koerb.android`): Activity, the 07:15 alarm → WorkManager → notification, and the barcode scanner (Google code scanner).
+- Stack: AGP 9 with the `com.android.kotlin.multiplatform.library` plugin (`kotlin { android { } }`, not `androidTarget`). The app module uses AGP's built-in Kotlin, so don't add `kotlin-android`.
+
+## Rules
+
+- Keep business logic in `shared/commonMain` and pure, so it can be unit-tested. Platform code only schedules, notifies and scans.
+- Prices are `Cents` (Long). Never use floating point for money.
+- Chain adapters parse defensively with the JSON helpers in `sources/Http.kt`. Every adapter gets a fixture test. Replace guessed fixtures with captured live JSON when you verify an endpoint.
+- Be polite to the shops: honest User-Agent, `PoliteGate` (≥1 s between requests per chain), and fetch only what's needed.
+- UI text is German. Code and comments are English.

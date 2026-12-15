@@ -1,0 +1,47 @@
+# Körb
+
+**Supermarktpreise in Österreich vergleichen und beobachten — nach Bundesland.**
+
+Körb is an Android app (iPhone later) that tracks supermarket prices in Austria. It runs entirely on the phone: no server, no account.
+
+> **Status: early prototype (Phase 0 of [PLAN.md](PLAN.md)).** It builds and its logic is tested, but it hasn't run on a phone yet and only some shop connections work (see below).
+
+## What it does
+
+- **Search** across the chains that have stores in your Bundesland.
+- **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
+- **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day.
+- **Notifications** when a price drops, rises, reaches your target price, or hits a new low ("Tiefstpreis seit einem Jahr").
+- **Price history:** the change against last week / month / year and the lowest price in each period, for every item **and for the whole basket**.
+- **Bundesland filter:** chains without stores in your Bundesland are hidden; Billa can use a specific store's prices.
+
+## Shop connections (as of 15 Dec 2026)
+
+| Chain | State |
+|---|---|
+| BILLA | ✅ works (product data checked against a live response) |
+| SPAR | ❌ broken: the search channel was renamed, fix planned for Phase 1 |
+| Lidl | ⚠️ new endpoint written but not tested live |
+| HOFER | ⚠️ not connected yet: the site blocks plain HTTP clients; planned via an in-app WebView |
+| PENNY, MPREIS, dm | planned (dm's API answers and includes barcodes) |
+
+## Build
+
+Requirements: JDK 17 and the Android SDK (`ANDROID_HOME`). Gradle downloads missing SDK platforms itself.
+
+```bash
+./gradlew :shared:testAndroidHostTest   # unit tests
+./gradlew :androidApp:assembleDebug     # APK -> androidApp/build/outputs/apk/debug/
+```
+
+Code layout and conventions are in [CLAUDE.md](CLAUDE.md). The plan, decisions, data sources and roadmap are in [PLAN.md](PLAN.md).
+
+## Stack
+
+Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime, WorkManager, Google code scanner.
+
+## Notes
+
+- Private, non-commercial project. Not affiliated with any of the supermarket chains; their names are used only to say whose prices are shown.
+- The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket.
+- The endpoint research builds on the open-source project [Heisse Preise](https://github.com/badlogic/heissepreise).

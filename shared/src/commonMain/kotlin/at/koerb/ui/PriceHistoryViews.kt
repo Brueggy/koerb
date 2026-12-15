@@ -1,0 +1,134 @@
+package at.koerb.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import at.koerb.history.BasketStats
+import at.koerb.history.Period
+import at.koerb.history.PriceStats
+import at.koerb.history.formatChange
+import at.koerb.model.Cents
+import at.koerb.refresh.RefreshPolicy
+import kotlinx.datetime.number
+import kotlinx.datetime.toLocalDateTime
+import kotlin.math.abs
+import kotlin.time.Instant
+
+private val Cheaper = Color(0xFF2E7D32)
+
+/** One column of the week / month / year grid. */
+private data class PeriodCell(
+    val period: Period,
+    val change: Cents?,
+    val percent: Int?,
+    val lowest: Cents?,
+    /** Shown under the values, e.g. "2/3 Artikel" or "seit 12.12.". */
+    val note: String?,
+)
+
+/** Basket total compared with last week / month / year, and the basket's lowest total in each period. */
+@Composable
+internal fun BasketSummaryCard(stats: BasketStats) {
+    val total = stats.currentTotal ?: return
+    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Korb gesamt: ${total.format()} (${stats.items} Artikel)", style = MaterialTheme.typography.titleSmall)
+            val newLow = stats.periods.filter { it.wholeBasket && it.isNewLow }.maxByOrNull { it.period.ordinal }
+            newLow?.let { NewLowBadge("Günstigster Korb ${it.period.sinceText}") }
+            PeriodGrid(
+                stats.periods.map { p ->
+                    PeriodCell(
+                        period = p.period,
+                        change = p.change,
+                        percent = p.changePercent,
+                        lowest = p.lowestTotal,
+                        note = when {
+                            p.comparableItems == 0 -> "noch keine Daten"
+                            !p.wholeBasket -> "${p.comparableItems}/${stats.items} Artikel"
+                            else -> null
+                        },
+                    )
+                },
+                showPercent = true,
+            )
+            Text(
+                "Verglichen werden nur Artikel, die damals schon im Korb waren und es jetzt zu kaufen gibt.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Per-item line: change vs. last week / month / year and the lowest price in each period. */
+@Composable
+internal fun ItemHistory(stats: PriceStats) {
+    if (stats.current == null || stats.periods.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        stats.newLow?.let { NewLowBadge("Tiefstpreis ${it.sinceText}") }
+        val since = stats.trackedSince?.let { "seit ${formatDate(it)}" }
+        PeriodGrid(
+            stats.periods.map { p ->
+                PeriodCell(
+                    period = p.period,
+                    change = p.change,
+                    percent = p.changePercent,
+                    lowest = p.lowest,
+                    note = if (!p.fullPeriod) since else null,
+                )
+            },
+            showPercent = false,
+        )
+    }
+}
+
+@Composable
+private fun PeriodGrid(cells: List<PeriodCell>, showPercent: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        cells.forEach { cell ->
+            Column(Modifier.weight(1f)) {
+                Text("vs. ${cell.period.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val change = cell.change
+                Text(
+                    text = when {
+                        change == null -> "–"
+                        showPercent && cell.percent != null -> "${change.formatChange()} · ${formatPercent(cell.percent)}"
+                        else -> change.formatChange()
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        change == null || change.value == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
+                        change.value < 0 -> Cheaper
+                        else -> MaterialTheme.colorScheme.error
+                    },
+                )
+                cell.lowest?.let { Text("tiefst ${it.format()}", style = MaterialTheme.typography.bodySmall) }
+                cell.note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewLowBadge(text: String) {
+    Text("⬇ $text", style = MaterialTheme.typography.labelMedium, color = Cheaper, modifier = Modifier.padding(top = 2.dp))
+}
+
+private fun formatPercent(percent: Int): String = when {
+    percent < 0 -> "−${abs(percent)} %"
+    percent > 0 -> "+$percent %"
+    else -> "±0 %"
+}
+
+internal fun formatDate(instant: Instant): String {
+    val t = instant.toLocalDateTime(RefreshPolicy.ZONE)
+    return "${t.day.toString().padStart(2, '0')}.${t.month.number.toString().padStart(2, '0')}."
+}

@@ -1,0 +1,225 @@
+# Körb — supermarket price tracker for Austria
+
+*Plan written 15 Dec 2026 (Phase 0). Each later phase should start a fresh Claude Code session that reads this file and `CLAUDE.md`.*
+
+## 1. Decisions
+
+| Topic | Decision |
+|---|---|
+| Platform | Android app now, iPhone later → **Kotlin Multiplatform**: shared data/logic/UI (Compose Multiplatform), platform code only for background scheduling and notifications |
+| Audience | You + friends/family. APK sideload, no Play Store |
+| Where prices come from | **On the phone, no server.** Each phone reads the chains' public web-shop APIs itself |
+| When it refreshes | **Daily at 07:15 (Vienna time) or on the first app open of the day — whichever comes first**; plus a manual "Jetzt prüfen" button |
+| Bundesland filter | **Both**: hide chains without stores in that Bundesland, *and* use store-level prices where a chain exposes them (Billa); otherwise the price is labelled "österreichweit" |
+| Basket (Korb) | Add products to a basket; every refresh checks their prices |
+| Notifications | Notify about price changes of basket items |
+| Chains in v1 | **Billa, Spar, Lidl, Hofer** (Hofer still needs a working endpoint, see §3) |
+| Which chains | **Every chain that still has stores** (your decision, 15.12.2026). A chain that blocks plain requests is fetched through a **hidden in-app browser (WebView)**; a chain without online prices is shown as present, without prices. Chains that no longer exist are not listed |
+| Barcode scan | Scan a product with the camera and compare its price across the chains in your Bundesland (§4) |
+| Price history | Per item **and for the whole basket**: change vs. last week / month / year, and the lowest price in each period (§6) |
+
+Assumptions I made. Change them if they're wrong:
+- UI is in German.
+- A "day" for the first-open rule starts at **05:00**, so opening the app at 01:00 doesn't use up the morning check.
+- One **bundled** notification per refresh, not one per product.
+- Per basket item, the alert mode is one of: *any change* (default), *only drops*, or *below target price*.
+- minSdk 26 (Android 8.0).
+
+## 2. Existing tools and data
+
+- **No official API.** Statistik Austria's *Preisradar* (Jan 2026) tracks about 100 products as aggregates, not per chain or store. The government's price-transparency database (announced for 2026) and the SPÖ proposal for daily price reporting to the BWB have produced no public data. If either becomes open data, it could replace most of the scraping, so it's worth watching.
+- **Heisse Preise** (open source, MIT, github.com/badlogic/heissepreise) is our map of the endpoints. As of Feb 2026 only **Billa and Spar** still work. Lidl broke on 27.03.2025, dm on 29.07.2025, Penny on 14.10.2025 and Hofer on 10.11.2025.
+- Commercial apps (Preisrunter, Pricy, Produktangel, supermarkt.at) and flyer apps (marktguru, wogibtswas) have **no Bundesland filter**, which leaves room for this app.
+
+## 3. Data sources per chain
+
+| Chain | Endpoint (from Heisse Preise) | Last known state | Price scope | Present in | Plan |
+|---|---|---|---|---|---|
+| BILLA / BILLA PLUS | `shop.billa.at/api/product-discovery/…` with optional `storeId` | ✅ **Works (live test 15.12.2026)**: category listing returns products; fields confirmed and captured as a test fixture. No GTINs. `storeId=00-10` returned 0 products (wrong ID or geo-check). Search URL not tested yet | **Per store** (`storeId`) | all 9 | v1 |
+| SPAR / EUROSPAR / INTERSPAR | `search-spar.spar-ics.com/fact-finder/rest/v4/search/products_lmos_at` | ❌ **Broken (15.12.2026)**: HTTP 400 "Channel 'products_lmos_at' does not exist". The server answers, so the channel was probably just renamed | National (online shop) | all 9 | v1, find the new channel in Phase 1 |
+| MPREIS | Algolia index `prod_mpreis_8450` | ❌ 403 "Invalid Application-ID or API key" (15.12.2026): the public search key was changed | tbd | T, V, S, K, OÖ | v2, rediscover |
+| PENNY | `penny.at/api/products` | ❌ 404 (15.12.2026), broken since 14.10.2025 | National | all 9 | v2, rediscover |
+| LIDL | Old `lidl.at/p/api/gridboxes` broke on 27.03.2025. **New lead:** `www.lidl.at/q/api/search?q=…&assortment=AT&locale=de_AT&version=v2.0.0&fetchsize=…&offset=…`, products in `items[].gridbox.data` | `LidlSource` written against the new shape, **unverified**. Lidl publishes no GTINs | National | all 9 | **v1** |
+| HOFER | Old roksh.at shop service broke on 10.11.2025, and Hofer closed its grocery delivery on 30.06.2026. What's left: product pages `hofer.at/produkt/<slug>-<18-digit SKU>` with data embedded in the HTML. The site reacts to User-Agent and TLS fingerprint: on 15.12.2026 even a request with a Chrome User-Agent got **403 "Access Denied" from Akamai**, so a plain HTTP client won't do. **Lead:** sister company Aldi Süd has `api.aldi-sued.de/v3/product-search` (optional `servicePoint`); check whether Hofer has the same | **No adapter yet.** Search shows Hofer as "noch nicht angebunden" | National | all 9 | **v1**, needs Phase 1 discovery. Try a plain-HTTP route first (Aldi Süd-style API, embedded page data); otherwise fetch inside a **hidden WebView** (decided: Hofer is not dropped) |
+| dm | `product-search.services.dmtech.com/at/search/crawl` | ✅ **Works again (15.12.2026)**, and every product has a **GTIN**, so scanned items match exactly | National | all 9 | v2 (quick win: drugstore items) |
+| Gurkerl, BIPA, Müller | — | Unknown | — | delivery areas / all | v3 |
+| Sutterlüty, ADEG, Nah&Frisch | No online prices known | — | — | V / all | Shown only as present, no prices |
+| Unimarkt | — | **No longer exists:** stores went to Spar (23) and Rewe (~20) or closed by end of March 2026 | — | — | Not listed (its former stores are now Spar, Billa, Penny or ADEG) |
+
+**Live test, 15.12.2026, from this Mac:** one tiny request per chain, using the old Heisse Preise addresses. Billa and dm answer; Spar, Penny, MPreis and the old Lidl address don't; Hofer's website blocks it. The Billa *search* URL and the new Lidl `/q/api/search` endpoint haven't been tried yet. The Spar and Lidl field names still come from Heisse Preise's code.
+
+How the app behaves toward the chains:
+- It identifies itself honestly in the User-Agent.
+- It only searches when you search, and the refresh only fetches basket items.
+- It waits at least 1 s between requests to the same chain.
+- It backs off when requests fail.
+
+Expect roughly 20–100 requests per phone per day.
+
+## 4. Bundesland logic
+
+- You pick a Bundesland in Einstellungen (later during onboarding).
+- **Chain visibility:** a chain is shown only if `Chain.presence` contains the Bundesland.
+- **Price scope:**
+  - **Billa:** a reference store per Bundesland. Default is a store in the Landeshauptstadt, and you can pick your own store. This needs Billa's store-list endpoint (Phase 1).
+  - **Every other chain:** national price, labelled "österreichweit".
+- **Basket comparison** only uses chains that are visible in your Bundesland.
+- Every price shows where it applies, e.g. "Filiale Graz Annenstraße" or "österreichweit".
+
+### Barcode scan and price comparison
+
+1. In *Suche*, tap **"📷 Barcode scannen & Preise vergleichen"**. Google's code scanner (Play services) reads EAN-13/EAN-8/UPC. It needs **no camera permission**, because the app never sees the camera image, only the number.
+2. **Open Food Facts** (free, open database) turns the barcode into brand, name and pack size. Only the barcode is sent. If it doesn't know the product, the app searches the chains for the barcode itself.
+3. Every chain visible in your Bundesland is searched for "brand + name". `ProductMatcher` picks the best hit per chain:
+   - same GTIN → certain match (dm publishes GTINs; Billa's product list, Lidl and Hofer don't);
+   - otherwise word overlap of brand and name, plus a bonus for same brand and same pack size (±3 %), minus a penalty for a different size;
+   - below 35 % it says "Kein passendes Produkt gefunden" instead of guessing.
+4. The result shows one card per chain with a match score and up to two "ähnlich" alternatives (e.g. the chain's own brand). **★ am günstigsten** compares the price per kg / l / Stk, so a bigger pack isn't penalised. Each card has "+ Korb".
+
+Phase 2 adds typing the EAN by hand (for phones without Play services) and remembers which chain product you confirmed for a barcode, so the next scan is exact.
+
+## 5. Architecture
+
+```
+shared/            Kotlin Multiplatform (Android + iOS)
+  model/           Bundesland, Chain, Product, Offer, Cents, Quantity (+ parser)
+  sources/         ChainSource interface, BillaSource, SparSource, LidlSource, polite HTTP client
+  data/            Room KMP database (bundled SQLite), KoerbRepository
+  alerts/          PriceChangeDetector, NotificationComposer   (pure, unit-tested)
+  refresh/         RefreshPolicy (07:15 / first open), BasketRefresher
+  history/         week / month / year comparison and lowest price, per item and per basket (pure)
+  scan/            Open Food Facts lookup, ProductMatcher, ScanCompareService
+  ui/              Compose Multiplatform: Suche (+ scan), Korb, Einstellungen
+androidApp/        Activity, exact alarm → WorkManager, notifications, boot receiver, barcode scanner
+iosApp/            later: SwiftUI host, BGAppRefreshTask, UNUserNotificationCenter
+```
+
+Stack: Kotlin 2.5, AGP 9.5 (Android-KMP library plugin), Compose Multiplatform 1.13, Ktor 3.6, kotlinx.serialization / datetime, Room 2.8 KMP, WorkManager 2.12.
+
+Database tables:
+- `products`: one row per chain product (key `BILLA:<sku>`), with name, brand, package size, GTIN, URLs.
+- `price_observations`: a new row only when price, promo, availability or scope changes. Otherwise `lastSeenAt` is updated, which keeps the database tiny and the history exact.
+- `basket_items`: alert mode, target price, last notified price, and a miss counter (one failed lookup doesn't count as "unavailable").
+- `settings`: key/value pairs (Bundesland, store IDs, last refresh).
+
+## 6. Refresh and notifications
+
+How a refresh runs on Android:
+1. An alarm is set for the next **07:15 Europe/Vienna**. If the user allowed "Alarms & reminders" (Android 12+), it uses `setExactAndAllowWhileIdle`, which runs even in Doze. Otherwise it uses the inexact `setAndAllowWhileIdle`.
+2. The alarm starts an **expedited WorkManager job** that requires a network connection. The job runs `BasketRefresher.refresh()`.
+3. **When the app opens:** if there has been no successful refresh since today 05:00, the same job runs.
+4. The next alarm is scheduled after every run, and again after a reboot, a time or time-zone change, or an app update.
+5. If one chain fails, the other chains still refresh. If every chain fails, the job retries up to 3 times with backoff.
+
+What gets reported for each basket item (comparing the last known price with the new one):
+
+| Change | Reported when |
+|---|---|
+| Price dropped ↓ | Modes *any* and *only drops* |
+| Price rose ↑ | Mode *any* only |
+| Target price reached 🎯 | When the price crosses the target; replaces "dropped" |
+| No longer available / available again | Mode *any* only. "Unavailable" needs **2 misses in a row** |
+
+The tracked price is what one unit costs **without conditions**. Conditional offers (ab 2 Stück, jö-Bonus, Pickerl) are shown as text and never used as the price.
+
+Notifications:
+- **One bundled notification per run**, e.g. "3 Preisänderungen in deinem Korb" with lines like "↓ Vollmilch 1 l · BILLA € 1,59 (vorher € 1,79)". Tapping it opens the app.
+- Two channels: "Preisänderungen" (default importance) and "Aktualisierung" (low, for the background job).
+
+### Price history: week / month / year
+
+The app's own price history (one row per change) gives, for every basket item and each of *Woche*, *Monat* and *Jahr*:
+- **Change:** today's price minus the price that applied 7 days / 1 month / 1 year ago (calendar, Vienna time).
+- **Lowest:** the lowest purchasable price within the period, today included.
+
+More rules:
+
+- **History starts when you add a product.** Until a period is fully covered, the change shows "–" and the lowest price is marked "seit <date>".
+- **Only the current price scope counts.** After switching from the online price to a Billa store, the old online prices aren't compared.
+- **Whole basket ("Korb gesamt")** works like a small price index. For each period the basket is compared only over the items that already had a price back then and can be bought today, shown as "2/3 Artikel", so adding a product never looks like a price rise. The basket's lowest total is the minimum of that same set's sum over the period. Items that are briefly unavailable keep their last price.
+- **New lows:** "⬇ Tiefstpreis seit einem Jahr" (per item) and "⬇ Günstigster Korb seit einem Monat" (basket) only appear for periods the history fully covers. A price-drop notification gets the same note, e.g. "↓ Vollmilch … · Tiefstpreis seit einem Jahr".
+- The logic lives in `history/PriceStatistics.kt`, is pure, and is unit-tested. Phase 2 adds a chart on a product detail screen.
+
+**iPhone (later):** iOS doesn't allow a guaranteed background run at 07:15. `BGAppRefreshTask` runs when iOS decides, and the first-open refresh covers the rest. An exact 07:15 alert on iPhone would need a server sending push notifications.
+
+## 7. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Chain APIs change (Heisse Preise saw about 4 breakages a year) | Each chain has its own adapter with fixture tests. A remote-config JSON on GitHub (Phase 5) holds endpoints and parameters, so many fixes don't need a new APK. A per-chain status badge shows stale data |
+| Billa blocks non-Austrian IPs | Phones in Austria fetch fine. A friend abroad gets stale Billa prices, shown as such |
+| Bot protection on Hofer/Lidl | Investigated in Phase 1. Fallback: fetch through a hidden WebView, i.e. a real browser engine loading the public page. It is slower (a few seconds per page) and more fragile than an API, and it still leans on the site's terms of use (see next row). No existing chain is dropped; at worst a chain shows "Preise derzeit nicht verfügbar" |
+| Scan finds the wrong product | Matches below 35 % are not shown; the score is visible on every card; Phase 2 remembers confirmed matches |
+| Terms of use / EU database right | Private, non-commercial, small volume, and no data sets are passed on. *Not legal advice.* Check again before any public release |
+| Matching the same product across chains | GTIN where a chain provides it, otherwise name + brand + size matching (already used by the scan). Phase 4 turns it into a whole-basket comparison |
+| Doze delays the 07:15 run | Exact-alarm permission plus expedited work, with the first-open refresh as a backstop |
+
+## 8. Phases and which model to use
+
+| Model | API price (per million tokens, input / output) | Use it for |
+|---|---|---|
+| **Claude Opus 5.5** | $4 / $20 | Design, reverse-engineering unknown APIs, hard debugging, fiddly build setup |
+| **Claude Sonnet 5.5** | $2 / $10 | Feature work from a clear spec (screens, adapters from captured fixtures, CI) |
+| Claude Haiku 5.5 | $0.10 / $0.50 | Tiny mechanical chores. Good as a subagent for skimming large JSON dumps |
+| Claude Fable 5.2 | $8 / $40 | Not needed here. Only if Opus gets stuck on something hard |
+
+On a Claude subscription, Sonnet stretches your usage limits roughly twice as far as Opus.
+
+| Phase | Work | Model (effort) | Why | Done when |
+|---|---|---|---|---|
+| **0** ✅ | Research, decisions, this plan, a KMP project that builds, core logic plus tests, scheduling and notification code, Billa/Spar/Lidl adapters (unverified), barcode scan and compare | Opus 5.5 (xhigh) — this session | Architecture and the AGP 9 / KMP / Room build setup | APK builds, tests pass |
+| **1** | **Fix Spar** (find the renamed FACT-Finder channel). Test the Billa search URL and Lidl `/q/api/search` live and save real JSON fixtures. Find Billa's **search** and **store-list** endpoints and how `storeId` changes prices by Bundesland. **Get Hofer working** (Aldi Süd API lead or embedded page data first; otherwise a hidden-WebView fetcher, which needs an Android `WebView` and later an iOS `WKWebView` implementation behind a shared interface). Fix the adapters. Check Open Food Facts coverage for Austrian EANs | **Opus 5.5 (xhigh)** | Reverse-engineering with unknowns, Hofer is the hardest | Search, scan and refresh work for all 4 chains on a real phone in Austria |
+| **2** | Screens: product detail with a **price-history chart**, Korb with alert mode and target price, Einstellungen (Bundesland, Billa store picker, exact-alarm permission), onboarding, manual EAN entry and remembered scan matches, DB tests | **Sonnet 5.5 (high)** | Well-specified Compose work on the existing architecture | You use it daily |
+| **3** | More chains: dm (already answers, has GTINs), then rediscover Penny and MPreis by inspecting network traffic in the browser. One adapter plus fixture tests per chain. No existing chain is dropped | Discovery: **Opus 5.5 (xhigh)**. Adapters: **Sonnet 5.5 (high)** | Discovery is detective work; adapters are mechanical once a fixture exists | Every chain in the list has prices, or a documented reason why not yet |
+| **4** | Basket comparison: reuse `ProductMatcher` to find each basket item at the other chains, and show which chain is cheapest for your whole basket in your Bundesland. Tune the matching weights with real data | **Opus 5.5 (high)** designs the rules → **Sonnet 5.5** implements them | Matching rules need judgment | The basket shows a total per chain |
+| **5** | Release to friends: signing key, GitHub Actions APK build, GitHub Releases plus **Obtainium** for auto-updates, remote-config JSON | **Sonnet 5.5 (medium)** | Standard setup | Friends install and get updates |
+| **6** | iPhone: install Xcode, iOS host app, `BGAppRefreshTask`, notifications. Distribute via TestFlight (needs the Apple Developer Program, $99/yr) | **Opus 5.5 (high)** for the setup, Sonnet for polish | The KMP/iOS toolchain and background APIs are fiddly | It runs on an iPhone |
+| ongoing | A chain stops working | **Opus 5.5 (high)** to diagnose; Sonnet if the fix is obvious | | |
+
+**The app itself uses no AI model.** Without a server there's no safe place for an API key, and an APK given to friends can't carry one. If a server is added later, Claude Haiku 5.5 through the Batches API could match products across chains for well under $1 per full catalogue pass.
+
+**How to switch:** at the start of each phase, pick the model in the app's model menu (or `/model` in the CLI). Start a new session and say "Do Phase N of PLAN.md".
+
+## 9. Status after Phase 0
+
+**Built:**
+- KMP project (`shared` + `androidApp`). The iOS targets are declared but not compiled, because Xcode isn't installed.
+- Model: Bundesland, chains with presence per Bundesland, prices in cents, a pack-size parser and unit prices.
+- Adapters for Billa (with `storeId`), Spar and Lidl, with a polite HTTP client.
+- Room database with append-only price history, and the repository.
+- Price-change detection and the bundled German notification.
+- 07:15 / first-open refresh policy and the basket refresher.
+- Android: exact alarm → expedited WorkManager job → notification, plus rescheduling after reboot, updates and time changes.
+- Barcode scan → Open Food Facts → cross-chain comparison.
+- Price history: change vs. last week / month / year and the lowest price, per item and for the whole basket, plus "Tiefstpreis seit …" in notifications.
+- Compose screens Suche (with scan), Korb and Einstellungen.
+
+**Checked on 15 Dec 2026, on this Mac:**
+- `./gradlew :shared:testAndroidHostTest`: **44 tests in 10 suites, all pass.** They cover money, pack sizes, Bundesland, the refresh policy (including a DST day), change detection, the notification text, the Billa/Spar/Lidl parsers (Billa against live JSON), scan matching, and item and basket price history.
+- `./gradlew :androidApp:lintDebug`: no errors. One warning remains: targetSdk is 36 while API 37 is out. Raise it once the app has run on a phone.
+- `./gradlew :androidApp:assembleDebug`: builds `androidApp/build/outputs/apk/debug/androidApp-debug.apk` (22 MB, label "Körb", minSdk 26). It asks for no camera or location permission.
+- Build fixes along the way:
+  - compileSdk is **37.2**, because Compose Material 3 1.5 requires it. targetSdk stays 36.
+  - `fragment-ktx` is pinned, because Play services pulls in fragment 1.0.0.
+  - A guard was added for the foreground-service type below API 29.
+
+**Live endpoint test (15.12.2026):** see §3.
+- **Billa works.** Its real JSON is now the test fixture.
+  - The fixture showed that weighed items (e.g. cheese by the kilo) are priced per kg; the parser now handles this.
+  - `lowestPrice` turned out to be the 30-day lowest price, not a struck-through price.
+- **Spar is broken** (channel renamed). Search shows a per-chain error for Spar until Phase 1 fixes it.
+- **dm works** and has GTINs.
+- **Hofer blocks** non-browser requests (Akamai 403).
+- Penny 404; MPreis key rejected; old Lidl address 404 (expected).
+
+**Not verified:**
+- The Billa search URL and the Lidl `/q/api/search` endpoint are guesses.
+- The Billa store list and store IDs are unknown.
+- Hofer has no adapter.
+- Nothing has run on a phone yet: the alarm, the notification and the scanner are untested.
+
+**Decided 15.12.2026:** every chain that still exists stays. Hofer may be fetched through a hidden WebView. Chains that no longer exist (Unimarkt) are not listed.
+
+**Open questions for you** (none block Phase 1):
+- dm works and has barcodes: add it in Phase 1 alongside the four supermarkets?
+- Which Billa store should be the default per Bundesland, and do you want to pick your own store in onboarding?
