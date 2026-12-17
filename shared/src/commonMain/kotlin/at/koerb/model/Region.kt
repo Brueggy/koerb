@@ -38,17 +38,18 @@ enum class Chain(
     MPREIS(
         "MPREIS",
         setOf(Bundesland.TIROL, Bundesland.VORARLBERG, Bundesland.SALZBURG, Bundesland.KAERNTEN, Bundesland.OBEROESTERREICH),
+        // Prices differ per store; MpreisSource uses one reference store until there is a store picker.
         PriceScopeKind.NATIONAL,
-        SourceStatus.PLANNED,
+        SourceStatus.ACTIVE,
     ),
-    // Phase 1: endpoint must be rediscovered (roksh delivery API died with Hofer's delivery service, 30.06.2026).
-    // hofer.at answers plain HTTP clients with Akamai 403 (15.12.2026). The user decided Hofer stays:
-    // if no plain-HTTP route exists, fetch through a hidden WebView.
-    HOFER("HOFER", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.PLANNED),
+    // hofer.at's pages are behind Akamai, but the product API behind them (asl.api.hofer.at) answers plain HTTP
+    // with Körb's honest User-Agent (17.12.2026), so no WebView is needed.
+    HOFER("HOFER", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.ACTIVE),
     LIDL("Lidl", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.ACTIVE),
-    PENNY("PENNY", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.PLANNED),
-    // product-search.services.dmtech.com answers again (15.12.2026) and has GTINs.
-    DM("dm", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.PLANNED),
+    // Same REWE shop API as BILLA, but penny.at lists only about 450 products, mostly weekly offers.
+    PENNY("PENNY", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.ACTIVE),
+    // product-search.services.dmtech.com has GTINs for every product.
+    DM("dm", Bundesland.entries.toSet(), PriceScopeKind.NATIONAL, SourceStatus.ACTIVE),
     SUTTERLUETY("Sutterlüty", setOf(Bundesland.VORARLBERG), PriceScopeKind.NATIONAL, SourceStatus.PRESENCE_ONLY),
     ;
 

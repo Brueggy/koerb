@@ -37,18 +37,20 @@ Assumptions I made. Change them if they're wrong:
 |---|---|---|---|---|---|
 | BILLA / BILLA PLUS | `shop.billa.at/api/product-discovery/…` with optional `storeId`. **Search: `/products/search/{term}?page=&pageSize=`** (17.12.2026, the call the web shop's search box makes) | ✅ **Works**: category listing (15.12.2026) and search (17.12.2026) captured as test fixtures. Plain `/products` ignores any search parameter and returns the whole range sorted by SKU, which is why v0.1.0's search showed unrelated products. No GTINs. `storeId=00-10` returned 0 products (wrong ID or geo-check) | **Per store** (`storeId`) | all 9 | v1 |
 | SPAR / EUROSPAR / INTERSPAR | Old FACT-Finder channel `search-spar.spar-ics.com/…/products_lmos_at` died in Sept 2026 (HTTP 400). **New: `api-scp.spar-ics.com/ecom/pw/v1/search/v1/search?query=&page=1&marketId=8999&hitsPerPage=`**, the search behind the SPAR app and spar.at's Produktwelt | ✅ **Works (17.12.2026)**, captured as a test fixture. No key, no browser check (spar.at itself sits behind Cloudflare, which Körb doesn't touch). `productId` = the old product number, so the archive history still matches. Multi-buy deals ("ab 2 Stk. je") are kept as text; weighed "1 KG" items sometimes carry a per-100 g price, which the adapter scales to per kg. No GTINs | National (`marketId` 8999); `marketId` per store possible later | all 9 | v1 |
-| MPREIS | Algolia index `prod_mpreis_8450` | ❌ 403 "Invalid Application-ID or API key" (15.12.2026): the public search key was changed | tbd | T, V, S, K, OÖ | v2, rediscover |
-| PENNY | `penny.at/api/products` | ❌ 404 (15.12.2026), broken since 14.10.2025 | National | all 9 | v2, rediscover |
-| LIDL | Old `lidl.at/p/api/gridboxes` broke on 27.03.2025. **New lead:** `www.lidl.at/q/api/search?q=…&assortment=AT&locale=de_AT&version=v2.0.0&fetchsize=…&offset=…`, products in `items[].gridbox.data` | Answers (17.12.2026), but Lidl's online range has almost no food: "milch" finds 2 items. Field names still **unverified**. Lidl publishes no GTINs | National | all 9 | **v1**, needs another source for food prices |
-| HOFER | Old roksh.at shop service broke on 10.11.2025, and Hofer closed its grocery delivery on 30.06.2026. What's left: product pages `hofer.at/produkt/<slug>-<18-digit SKU>` with data embedded in the HTML. The site reacts to User-Agent and TLS fingerprint: on 15.12.2026 even a request with a Chrome User-Agent got **403 "Access Denied" from Akamai**, so a plain HTTP client won't do. **Lead:** sister company Aldi Süd has `api.aldi-sued.de/v3/product-search` (optional `servicePoint`); check whether Hofer has the same | **No adapter yet.** Search shows Hofer as "noch nicht angebunden" | National | all 9 | **v1**, needs Phase 1 discovery. Try a plain-HTTP route first (Aldi Süd-style API, embedded page data); otherwise fetch inside a **hidden WebView** (decided: Hofer is not dropped) |
-| dm | `product-search.services.dmtech.com/at/search/crawl` | ✅ **Works again (15.12.2026)**, and every product has a **GTIN**, so scanned items match exactly | National | all 9 | v2 (quick win: drugstore items) |
+| MPREIS | Old Algolia index `prod_mpreis_8450` is gone (403, 15.12.2026). **New (17.12.2026), the two calls mpreis.at makes:** search via Typesense `POST data-hub.mpreis.at/typesense-proxy/multi_search` (names, brand, GTIN, pack size, no prices), then `GET www.mpreis.at/api/products/prices?marketId=&productIds[]=…` | ✅ **Works (17.12.2026)**, both responses captured as test fixtures. Has GTINs. Multi-buy deals ("In der Menge billiger", from 2 items) are kept as text; one item costs the `original` price. The basket refresh needs a single prices request. Product page addresses not confirmed, so no link | Per store; Körb uses store 8450 for now | T, V, S, K, OÖ | v1 |
+| PENNY | Old `penny.at/api/products` 404 since 14.10.2025. **New: `www.penny.at/api/product-discovery/products/search/{term}`**, the same REWE API as Billa | ✅ **Works (17.12.2026)**, captured as a test fixture; it showed the REWE promotion fields (`price.crossed`, `discountPercentage`, `validityEnd`, multi-buy `promotionType: FROM`), which Billa's parser now shares. penny.at lists only **about 450 products**, mostly weekly offers, so many searches find nothing. No GTINs | National | all 9 | v1 |
+| LIDL | Old `lidl.at/p/api/gridboxes` broke on 27.03.2025. **New:** `www.lidl.at/q/api/search?q=…&assortment=AT&locale=de_AT&version=v2.0.0&fetchsize=…&offset=…`, products in `items[].gridbox.data`, GTIN in `gridbox.meta.ean` | ✅ **Works (17.12.2026)**, captured as a test fixture. But lidl.at lists **only weekly offers**, not the regular range: "milch" finds 2 items, both an offer starting days later (shown as not available until then). Once answered 401 to the app's HTTP client and 200 right after (CDN: Myra) | National | all 9 | v1; the regular range needs another source |
+| HOFER | Old roksh.at shop service broke on 10.11.2025; Hofer closed its grocery delivery on 30.06.2026. hofer.at's pages sit behind Akamai (403 on 15.12.2026), which Körb doesn't touch. **New (17.12.2026): `asl.api.hofer.at/commerce/v3/product-search?q=&limit=&offset=&currency=EUR&serviceType=walk-in`**, the API behind hofer.at (same as Aldi Süd's) | ✅ **Works over plain HTTP with Körb's honest User-Agent (17.12.2026), no WebView needed**, captured as a test fixture. `limit` must be 12/16/24/30/32/48/60. Upcoming Aktionsartikel carry an `onSaleDate` (shown as not available until then). No GTINs | National | all 9 | v1 |
+| dm | `product-search.services.dmtech.com/at/search/crawl?query=&pageSize=&searchType=product&type=search` | ✅ **Works (17.12.2026)**, captured as a test fixture, and every product has a **GTIN**, so scanned items match exactly. No promotion captured yet | National | all 9 | v1 |
 | Gurkerl, BIPA, Müller | — | Unknown | — | delivery areas / all | v3 |
 | Sutterlüty, ADEG, Nah&Frisch | No online prices known | — | — | V / all | Shown only as present, no prices |
 | Unimarkt | — | **No longer exists:** stores went to Spar (23) and Rewe (~20) or closed by end of March 2026 | — | — | Not listed (its former stores are now Spar, Billa, Penny or ADEG) |
 
 **Live test, 15.12.2026, from this Mac:** one tiny request per chain, using the old Heisse Preise addresses. Billa and dm answer; Spar, Penny, MPreis and the old Lidl address don't; Hofer's website blocks it.
 
-**17.12.2026:** Spar's new search API and Billa's real search URL found (both now live fixtures). A test search for "Monster Energy Ultra White" finds the can at Billa (€ 1,69); Spar doesn't stock it (all 10 Monster products checked); Lidl finds nothing. The Lidl field names still come from Heisse Preise's code.
+**17.12.2026:** Spar's new search API and Billa's real search URL found (both now live fixtures). A test search for "Monster Energy Ultra White" finds the can at Billa (€ 1,69); Spar doesn't stock it (all 10 Monster products checked); Lidl finds nothing.
+
+**17.12.2026, later:** Penny, Hofer, MPreis and dm connected, and Lidl moved to its real field names; every chain that still exists now searches. Each adapter has a test against a captured live response, and one live search per chain through the app's own HTTP client worked.
 
 How the app behaves toward the chains:
 - It identifies itself honestly in the User-Agent.
@@ -221,7 +223,7 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
 **Built:**
 - KMP project (`shared` + `androidApp`). The iOS targets are declared but not compiled, because Xcode isn't installed.
 - Model: Bundesland, chains with presence per Bundesland, prices in cents, a pack-size parser and unit prices.
-- Adapters for Billa (with `storeId`), Spar and Lidl, with a polite HTTP client.
+- Adapters for Billa (with `storeId`), Spar, Lidl, Hofer, Penny, MPreis and dm, with a polite HTTP client (17.12.2026: every chain that still exists).
 - Room database with append-only price history, and the repository.
 - Price-change detection and the bundled German notification.
 - 07:15 / first-open refresh policy and the basket refresher.
@@ -240,24 +242,25 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
   - `fragment-ktx` is pinned, because Play services pulls in fragment 1.0.0.
   - A guard was added for the foreground-service type below API 29.
 
+**Checked on 17 Dec 2026:** 71 tests pass, including one live-fixture test per chain; lint 0 errors; the APK builds. One live search per chain through the app's HTTP client works.
+
 **Live endpoint test (15.12.2026):** see §3.
 - **Billa works.** Its real JSON is now the test fixture.
   - The fixture showed that weighed items (e.g. cheese by the kilo) are priced per kg; the parser now handles this.
   - `lowestPrice` turned out to be the 30-day lowest price, not a struck-through price.
 - **Spar was broken** (channel removed). Fixed on 17.12.2026 with the new search API (§3).
 - **dm works** and has GTINs.
-- **Hofer blocks** non-browser requests (Akamai 403).
-- Penny 404; MPreis key rejected; old Lidl address 404 (expected).
+- **Hofer's website blocks** non-browser requests (Akamai 403). Its product API answers plain HTTP (found 17.12.2026, §3).
+- Penny 404; MPreis key rejected; old Lidl address 404 (expected). All three have new addresses since 17.12.2026 (§3).
 
 **Not verified:**
-- The Lidl `/q/api/search` field names are guesses, and Lidl's online range has hardly any food.
-- Billa's and Spar's promotion fields: no Billa promotion has been captured yet; Spar's were seen live.
-- The Billa store list and store IDs are unknown.
-- Hofer has no adapter.
+- lidl.at and penny.at list only (mostly) weekly offers, so their regular range can't be searched.
+- Billa's promotion fields come from the Penny capture (same REWE API); no Billa promotion has been captured yet. dm's promotion fields are unknown.
+- The Billa store list and store IDs are unknown. MPreis uses one reference store (8450).
+- MPreis items sold by weight weren't in the capture.
 - Nothing has run on a phone yet: the alarm, the notification and the scanner are untested.
 
-**Decided 15.12.2026:** every chain that still exists stays. Hofer may be fetched through a hidden WebView. Chains that no longer exist (Unimarkt) are not listed.
+**Decided 15.12.2026:** every chain that still exists stays. Hofer may be fetched through a hidden WebView (not needed: its API answers plain HTTP). Chains that no longer exist (Unimarkt) are not listed.
 
 **Open questions for you** (none block Phase 1):
-- dm works and has barcodes: add it in Phase 1 alongside the four supermarkets?
 - Which Billa store should be the default per Bundesland, and do you want to pick your own store in onboarding?

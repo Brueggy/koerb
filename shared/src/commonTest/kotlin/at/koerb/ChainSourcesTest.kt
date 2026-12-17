@@ -1,0 +1,282 @@
+package at.koerb
+
+import at.koerb.model.BaseUnit
+import at.koerb.model.Bundesland
+import at.koerb.model.Cents
+import at.koerb.model.Chain
+import at.koerb.model.Product
+import at.koerb.model.ProductKey
+import at.koerb.model.Quantity
+import at.koerb.model.RegionContext
+import at.koerb.sources.DmSource
+import at.koerb.sources.HoferSource
+import at.koerb.sources.LidlSource
+import at.koerb.sources.MpreisSource
+import at.koerb.sources.PennySource
+import at.koerb.sources.RefreshResult
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.LocalDate
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+/**
+ * PENNY, HOFER, dm, MPREIS and Lidl against responses captured live on 17.12.2026 (one polite request each,
+ * trimmed to the fields Körb reads), plus the requests each adapter sends.
+ */
+class ChainSourcesTest {
+    private val region = RegionContext(Bundesland.TIROL)
+
+    private class Recorder(private val answer: (HttpRequestData) -> String) {
+        val requests = mutableListOf<HttpRequestData>()
+        val client = HttpClient(MockEngine { request -> respondJson(request) })
+
+        private fun MockRequestHandleScope.respondJson(request: HttpRequestData): HttpResponseData {
+            requests += request
+            return respond(answer(request), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+    }
+
+    private fun clockAt(iso: String) = object : Clock {
+        override fun now() = Instant.parse(iso)
+    }
+
+    // --- PENNY ---
+
+    /** penny.at search "käse": a promotion with a struck-through price and a multi-buy deal (images shortened). */
+    private val pennyLive = """{"count":2,"offset":0,"total":2,"results":[{"amount":"150","brand":{"name":"Ich bin Österreich","slug":"ich-bin-oesterreich"},"inPromotion":false,"images":["https://images.cdn.europe-west1.gcp.commercetools.com/787b77ab-692c-4e25-91f4-697690dc3c7c/78-397931-0204390310-yeFhvU9C.jpg"],"name":"Pausenstangerl Käse","price":{"baseUnitLong":"Gramm","baseUnitShort":"g","basePriceFactor":"100","crossed":329,"discountPercentage":-24,"regular":{"perStandardizedQuantity":166,"tags":["pt-aktion"],"value":249},"standard":{"perStandardizedQuantity":219,"value":329},"lowestPrice":0,"validityEnd":"2026-12-23","validityStart":"2026-12-17"},"sku":"78-397931","slug":"pausenstangerl-kaese-78397931","volumeLabelShort":"g","weightArticle":false},{"amount":"300","brand":{"name":"Ich bin Österreich","slug":"ich-bin-oesterreich"},"inPromotion":false,"images":["https://images.cdn.europe-west1.gcp.commercetools.com/787b77ab-692c-4e25-91f4-697690dc3c7c/78-917860-0198706612-3KlbmAbE.jpg"],"name":"Cabanossi","price":{"baseUnitLong":"Gramm","baseUnitShort":"g","basePriceFactor":"100","regular":{"perStandardizedQuantity":83,"promotionQuantity":2.0,"standardizedPromotionQuantity":2,"promotionText":"ab 2 Stk","promotionType":"FROM","tags":["pt-familie","pt-multi"],"value":249},"standard":{"perStandardizedQuantity":126,"value":379},"lowestPrice":0,"validityEnd":"2026-12-23","validityStart":"2026-12-17"},"sku":"78-917860","slug":"cabanossi-78917860","volumeLabelShort":"g","weightArticle":false}]}"""
+
+    @Test fun pennyLiveCapture() {
+        val (stangerl, cabanossi) = PennySource.parseProductsResponse(pennyLive)
+
+        assertEquals(ProductKey(Chain.PENNY, "78-397931"), stangerl.product.key)
+        assertEquals("Pausenstangerl Käse", stangerl.product.name)
+        assertEquals("Ich bin Österreich", stangerl.product.brand)
+        assertEquals(Quantity(150.0, BaseUnit.GRAM), stangerl.product.quantity)
+        assertEquals(Cents(249), stangerl.price)
+        assertEquals(Cents(329), stangerl.regularPrice) // price.crossed is a plain number
+        assertEquals("-24 % bis 23.12.", stangerl.promoText)
+        assertEquals("https://www.penny.at/produkte/pausenstangerl-kaese-78397931", stangerl.product.webUrl)
+
+        // "ab 2 Stk": one Cabanossi costs the standard price, the deal goes into the text
+        assertEquals(Cents(379), cabanossi.price)
+        assertNull(cabanossi.regularPrice)
+        assertEquals("ab 2 Stk je € 2,49 bis 23.12.", cabanossi.promoText)
+    }
+
+    @Test fun pennySearchRequest() = runTest {
+        val recorder = Recorder { pennyLive }
+        val offers = PennySource(recorder.client).search("käse", region, 30)
+        val url = recorder.requests.single().url
+        assertEquals("www.penny.at", url.host)
+        assertEquals("/api/product-discovery/products/search/k%C3%A4se", url.encodedPath)
+        assertEquals("30", url.parameters["pageSize"])
+        assertEquals("false", url.parameters["enablePersonalization"])
+        assertEquals(2, offers.size)
+    }
+
+    // --- HOFER ---
+
+    /** asl.api.hofer.at search "käse" (5 of 30 items; facets dropped). */
+    private val hoferLive = """{"meta":{"pagination":{"offset":0,"limit":30,"totalCount":135}},"data":[{"sku":"000000000277360001","name":"Knusperfilets, Käse-Kräuter","brandName":"GOLDEN SEAFOOD","urlSlugText":"golden-seafood-knusperfilets-kaese-kraeuter","notForSale":true,"discontinued":false,"sellingSize":"400 g per Stück","onSaleDate":null,"onSaleDateDisplay":null,"weightType":"0","price":{"amount":299,"amountRelevant":299,"amountRelevantDisplay":"€ 2,99","comparisonDisplay":"€ 7,48/1 kg","wasPriceDisplay":"€ 3,29","bottleDeposit":0},"categories":[{"name":"Fisch und Meeresfrüchte"}],"assets":[{"url":"https://dm.emea.cms.aldi.cx/is/image/aldiprodeu/product/jpg/scaleWidth/{width}/3435d01d-b9c1-4688-8371-5b2db1cc558d/{slug}"}]},{"sku":"000000000678909002","name":"Bergbaron Käsekrainer, Käsekrainer lang","brandName":"WIESBAUER","urlSlugText":"wiesbauer-bergbaron-kaesekrainer-kaesekrainer-lang","notForSale":true,"discontinued":false,"sellingSize":"300 g per Packung","onSaleDate":"2026-12-18","onSaleDateDisplay":"Verfügbar ab 18.12.2026","weightType":"0","price":{"amount":399,"amountRelevant":399,"amountRelevantDisplay":"€ 3,99","comparisonDisplay":"€ 13,30/1 kg","wasPriceDisplay":null,"bottleDeposit":0},"categories":[],"assets":[{"url":"https://dm.emea.cms.aldi.cx/is/image/aldiprodeu/product/jpg/scaleWidth/{width}/18f5a8a0-c6bb-47ac-9c5e-9fde88a0fc49/{slug}"}]},{"sku":"000000000000107081","name":"Butterkäse","brandName":"MILSANI","urlSlugText":"milsani-butterkaese","notForSale":true,"discontinued":false,"sellingSize":"350 g per Stück","onSaleDate":null,"onSaleDateDisplay":null,"weightType":"0","price":{"amount":349,"amountRelevant":349,"amountRelevantDisplay":"€ 3,49","comparisonDisplay":"€ 1,00/100 g","wasPriceDisplay":null,"bottleDeposit":0},"categories":[{"name":"Milchprodukte"},{"name":"Käse und Aufstriche"}],"assets":[{"url":"https://dm.emea.cms.aldi.cx/is/image/aldiprodeu/product/jpg/scaleWidth/{width}/42c59046-f0cf-414f-ab6b-e3260e908d65/{slug}"}]},{"sku":"000000000000101793","name":"Käse-Laugenzopf","brandName":"BACKBOX","urlSlugText":"backbox-kaese-laugenzopf","notForSale":true,"discontinued":false,"sellingSize":"per Stück","onSaleDate":null,"onSaleDateDisplay":null,"weightType":"0","price":{"amount":79,"amountRelevant":79,"amountRelevantDisplay":"€ 0,79","comparisonDisplay":null,"wasPriceDisplay":null,"bottleDeposit":0},"categories":[{"name":"Brot und Backwaren"},{"name":"BACKBOX"}],"assets":[{"url":"https://dm.emea.cms.aldi.cx/is/image/aldiprodeu/product/jpg/scaleWidth/{width}/d38338f5-9cf2-49e0-b775-b20caf0f7211/{slug}"}]},{"sku":"000000000000526586","name":"Leberkäse","brandName":"SONNHOF","urlSlugText":"sonnhof-leberkaese","notForSale":true,"discontinued":false,"sellingSize":null,"onSaleDate":null,"onSaleDateDisplay":null,"weightType":"0","price":{"amount":699,"amountRelevant":699,"amountRelevantDisplay":"€ 6,99","comparisonDisplay":null,"wasPriceDisplay":null,"bottleDeposit":0},"categories":[{"name":"Fleisch und Wurstwaren"}],"assets":[{"url":"https://dm.emea.cms.aldi.cx/is/image/aldiprodeu/product/jpg/scaleWidth/{width}/a64dc126-7ba3-464d-aa02-6bf5153f7e91/{slug}"}]}]}"""
+
+    @Test fun hoferLiveCapture() {
+        val offers = HoferSource.parseSearchResponse(hoferLive, LocalDate(2026, 12, 17))
+        assertEquals(5, offers.size)
+        val (fish, krainer, butter, zopf, leberkaese) = offers
+
+        assertEquals(ProductKey(Chain.HOFER, "000000000277360001"), fish.product.key)
+        assertEquals("GOLDEN SEAFOOD Knusperfilets, Käse-Kräuter", fish.product.name)
+        assertEquals(Quantity(400.0, BaseUnit.GRAM), fish.product.quantity)
+        assertEquals(Cents(299), fish.price)
+        assertEquals(Cents(329), fish.regularPrice)
+        assertEquals("Aktion", fish.promoText)
+        assertEquals("https://www.hofer.at/produkt/golden-seafood-knusperfilets-kaese-kraeuter-000000000277360001", fish.product.webUrl)
+        assertTrue(fish.product.imageUrl!!.contains("/scaleWidth/500/"))
+        assertTrue(fish.product.imageUrl!!.endsWith("/golden-seafood-knusperfilets-kaese-kraeuter"))
+        assertTrue(fish.available) // notForSale is true for everything: Hofer has no online shop
+
+        // Aktionsartikel from tomorrow
+        assertTrue(!krainer.available)
+        assertEquals("ab 18.12.", krainer.promoText)
+        assertEquals(Cents(399), krainer.price)
+
+        assertEquals(Cents(349), butter.price)
+        assertNull(butter.regularPrice)
+        assertNull(butter.promoText)
+        assertEquals(Cents(997), butter.unitPrice?.price) // Hofer says € 1,00/100 g
+
+        assertNull(zopf.product.quantity) // "per Stück" says nothing about the size
+        assertNull(leberkaese.product.quantity) // no sellingSize at all
+        assertEquals(Cents(699), leberkaese.price)
+
+        // the same Aktionsartikel once it is in the stores
+        val later = HoferSource.parseSearchResponse(hoferLive, LocalDate(2026, 12, 18))[1]
+        assertTrue(later.available)
+        assertNull(later.promoText)
+    }
+
+    @Test fun hoferOnlyAcceptsSomePageSizes() {
+        assertEquals(12, HoferSource.pageSize(5))
+        assertEquals(30, HoferSource.pageSize(30))
+        assertEquals(60, HoferSource.pageSize(50))
+        assertEquals(60, HoferSource.pageSize(500))
+    }
+
+    @Test fun hoferSearchRequest() = runTest {
+        val recorder = Recorder { hoferLive }
+        val offers = HoferSource(recorder.client, clock = clockAt("2026-12-17T10:00:00Z")).search("käse", region, 50)
+        val url = recorder.requests.single().url
+        assertEquals("asl.api.hofer.at", url.host)
+        assertEquals("/commerce/v3/product-search", url.encodedPath)
+        assertEquals("käse", url.parameters["q"])
+        assertEquals("60", url.parameters["limit"])
+        assertEquals("EUR", url.parameters["currency"])
+        assertEquals("walk-in", url.parameters["serviceType"])
+        assertEquals(5, offers.size)
+    }
+
+    // --- dm ---
+
+    /** product-search.services.dmtech.com search "milch" (3 of 12 products, tile data trimmed). */
+    private val dmLive = """{"products":[{"gtin":4066447372366,"dan":1455033,"brandName":"dmBio","title":"Alpenmilch haltbar 3,5%, 1 l","tileData":{"self":"/p/d/1455033/dmbio-alpenmilch-haltbar-3-5-prozent","price":{"price":{"current":{"value":"1,55 €"}},"prefix":"Einzelpreis","tileInfos":["1 l (1,55 € je 1 l)"]},"images":[{"tileSrc":"https://products.dm-static.com/images/f_auto,q_auto,c_fit,h_320,w_320/v1747480606/assets/pas/images/d80e087f-fd60-4f86-b8b4-31371ec294a6/dmbio-alpenmilch-haltbar-3-5-prozent"}]}},{"gtin":4066447372380,"dan":1455021,"brandName":"dmBio","title":"Alpenmilch haltbar 1,5%, 1 l","tileData":{"self":"/p/d/1455021/dmbio-alpenmilch-haltbar-1-5-prozent","price":{"price":{"current":{"value":"1,45 €"}},"prefix":"Einzelpreis","tileInfos":["1 l (1,45 € je 1 l)"]},"images":[{"tileSrc":"https://products.dm-static.com/images/f_auto,q_auto,c_fit,h_320,w_320/v1747480604/assets/pas/images/20f9a5da-1e05-4841-b0b3-ffb7ceef057d/dmbio-alpenmilch-haltbar-1-5-prozent"}]}},{"gtin":4070765022759,"dan":1453941,"brandName":"dmBio","title":"Pflanzendrink Hafer Natur, 1 l","tileData":{"self":"/p/d/1453941/dmbio-pflanzendrink-hafer-natur","price":{"price":{"current":{"value":"1,05 €"}},"prefix":"Einzelpreis","tileInfos":["1 l (1,05 € je 1 l)"]},"images":[{"tileSrc":"https://products.dm-static.com/images/f_auto,q_auto,c_fit,h_320,w_320/v1785014529/assets/pas/images/de182206-4a09-43f8-9669-2f92a1abaa4d/dmbio-pflanzendrink-hafer-natur"}]}}],"count":621,"currentPage":0,"pageSize":12}"""
+
+    @Test fun dmLiveCapture() {
+        val (alpenmilch, _, hafer) = DmSource.parseSearchResponse(dmLive)
+        assertEquals(ProductKey(Chain.DM, "1455033"), alpenmilch.product.key)
+        assertEquals("dmBio Alpenmilch haltbar 3,5%", alpenmilch.product.name)
+        assertEquals("dmBio", alpenmilch.product.brand)
+        assertEquals("4066447372366", alpenmilch.product.gtin)
+        assertEquals(Quantity(1000.0, BaseUnit.MILLILITER), alpenmilch.product.quantity)
+        assertEquals(Cents(155), alpenmilch.price) // "1,55 €" with a non-breaking space
+        assertNull(alpenmilch.regularPrice)
+        assertEquals("https://www.dm.at/p/d/1455033/dmbio-alpenmilch-haltbar-3-5-prozent", alpenmilch.product.webUrl)
+        assertTrue(alpenmilch.product.imageUrl!!.startsWith("https://products.dm-static.com/"))
+        assertEquals("dmBio Pflanzendrink Hafer Natur", hafer.product.name)
+    }
+
+    @Test fun dmSearchRequest() = runTest {
+        val recorder = Recorder { dmLive }
+        DmSource(recorder.client).search("milch", region, 30)
+        val url = recorder.requests.single().url
+        assertEquals("product-search.services.dmtech.com", url.host)
+        assertEquals("/at/search/crawl", url.encodedPath)
+        assertEquals("milch", url.parameters["query"])
+        assertEquals("30", url.parameters["pageSize"])
+        assertEquals("product", url.parameters["searchType"])
+    }
+
+    // --- MPREIS ---
+
+    /** data-hub.mpreis.at Typesense search "milch" (4 of 12 hits) and the prices for store 8450 (3 of them). */
+    private val mpreisSearchLive = """{"results":[{"found":1168,"page":1,"hits":[{"document":{"code":"87559","description":"TM BB Vollmilch 3,5% ESL Pfandfl.","id":"87559","image":"https://res.cloudinary.com/dit8huoga/image/upload/v1768489803/api/87559_angle.jpg","mixins":{"markantAttributes":{"data":{"description":{"brandName":"Tirol Milch"},"gtin":"09066001120506"}},"mpreisAttributes":{"gtins":[{"gtin":"09066001120506"}]},"productCustomAttributes":{"packagingUnit":"1000ml","weightDependent":false}},"name":"Bergbauern Milch länger frisch 3,5% 1,0 Liter","prices":{"base":{"unit":{"code":"l","quantity":1}},"deposit":{"amount":0.21},"unit":{"code":"Stk","quantity":1}}}},{"document":{"code":"812693","description":"TirolMilch Tiroler Bergbauern Vollmilch 3,5%","id":"812693","image":"https://res.cloudinary.com/dit8huoga/image/upload/v1768487934/api/812693_angle.jpg","mixins":{"markantAttributes":{"data":{"description":{"brandName":"Tirol Milch"},"gtin":"09006020001066"}},"mpreisAttributes":{"gtins":[{"gtin":"09006020001066"}]},"productCustomAttributes":{"packagingUnit":"500ml","weightDependent":false}},"name":"Bergbauern Vollmilch länger frisch 3,5% 0,5 Liter","prices":{"base":{"unit":{"code":"l","quantity":1}},"deposit":{"amount":0},"unit":{"code":"Stk","quantity":1}}}},{"document":{"code":"812730","description":"TirolMilch Tiroler Bergbauern Buttermilch natur","id":"812730","image":"https://res.cloudinary.com/dit8huoga/image/upload/v1768487946/api/812730_angle.jpg","mixins":{"markantAttributes":{"data":{"description":{"brandName":"Tirol Milch"},"gtin":"09006020006146"}},"mpreisAttributes":{"gtins":[{"gtin":"09006020006146"}]},"productCustomAttributes":{"packagingUnit":"500ml","weightDependent":false}},"name":"Bergbauern Buttermilch Natur 0,5 Liter","prices":{"base":{"unit":{"code":"l","quantity":1}},"deposit":{"amount":0},"unit":{"code":"Stk","quantity":1}}}},{"document":{"code":"815685","description":"TirolMilch Kakao aus Tiroler Bergbauernmilch","id":"815685","image":"https://res.cloudinary.com/dit8huoga/image/upload/v1768488007/api/815685_angle.jpg","mixins":{"markantAttributes":{"data":{"description":{"brandName":"Tirol Milch"},"gtin":"09006020013038"}},"mpreisAttributes":{"gtins":[{"gtin":"09006020013038"}]},"productCustomAttributes":{"packagingUnit":"500ml","weightDependent":false}},"name":"Kakao 0,5 Liter","prices":{"base":{"unit":{"code":"l","quantity":1}},"deposit":{"amount":0},"unit":{"code":"Stk","quantity":1}}}}]}]}"""
+    private val mpreisPricesLive = """[{"id":"8450:87559","productId":"87559","site":"8450","price":{"attributes":{"type":"REGULAR_PRICE"},"base":1.57,"effective":1.57,"original":1.57,"promotionType":"","type":"V1NO"}},{"id":"8450:812693","productId":"812693","site":"8450","price":{"attributes":{"type":"REGULAR_PRICE"},"base":2.26,"effective":1.13,"original":1.13,"promotionType":"","type":"V1NO"}},{"id":"8450:812730","productId":"812730","site":"8450","price":{"attributes":{"id":"MPR-20815223","type":"AB"},"base":1.5,"effective":0.75,"original":0.89,"promotionType":"In der Menge billiger","wholesale":{"minQuantity":2}}}]"""
+
+    private fun mpreisRecorder() = Recorder { request ->
+        if (request.method == HttpMethod.Post) mpreisSearchLive else mpreisPricesLive
+    }
+
+    @Test fun mpreisSearchThenPrices() = runTest {
+        val recorder = mpreisRecorder()
+        val offers = MpreisSource(recorder.client).search("milch", region, 12)
+
+        val (search, prices) = recorder.requests
+        assertEquals(HttpMethod.Post, search.method)
+        assertEquals("https://data-hub.mpreis.at/typesense-proxy/multi_search", search.url.toString())
+        val body = (search.body as TextContent).text
+        assertTrue(body.contains("\"collection\":\"products\""), body)
+        assertTrue(body.contains("\"q\":\"milch\""), body)
+        assertTrue(body.contains("\"per_page\":12"), body)
+
+        assertEquals("www.mpreis.at", prices.url.host)
+        assertEquals("/api/products/prices", prices.url.encodedPath)
+        assertEquals("8450", prices.url.parameters["marketId"])
+        assertEquals(listOf("87559", "812693", "812730", "815685"), prices.url.parameters.getAll("productIds[]"))
+
+        // the cocoa has no price for this store, so it is left out
+        assertEquals(listOf("87559", "812693", "812730"), offers.map { it.product.key.chainProductId })
+        val (milk, halfLitre, buttermilk) = offers
+
+        assertEquals("Tirol Milch Bergbauern Milch länger frisch 3,5% 1,0 Liter", milk.product.name)
+        assertEquals("Tirol Milch", milk.product.brand)
+        assertEquals("9066001120506", milk.product.gtin) // GTIN-14 with a leading zero -> EAN-13
+        assertEquals(Quantity(1000.0, BaseUnit.MILLILITER), milk.product.quantity)
+        assertEquals(Cents(157), milk.price)
+        assertNull(milk.promoText)
+        assertNull(milk.product.webUrl)
+        assertTrue(milk.product.imageUrl!!.startsWith("https://res.cloudinary.com/"))
+
+        assertEquals(Quantity(500.0, BaseUnit.MILLILITER), halfLitre.product.quantity)
+        assertEquals(Cents(113), halfLitre.price)
+
+        // "In der Menge billiger": one costs € 0,89, from 2 on € 0,75 each
+        assertEquals(Cents(89), buttermilk.price)
+        assertNull(buttermilk.regularPrice)
+        assertEquals("ab 2 Stk. je € 0,75", buttermilk.promoText)
+    }
+
+    @Test fun mpreisRefreshAsksOnlyForPrices() = runTest {
+        val recorder = mpreisRecorder()
+        val stored = Product(ProductKey(Chain.MPREIS, "87559"), "Tirol Milch Bergbauern Milch")
+        val gone = Product(ProductKey(Chain.MPREIS, "999999"), "Ausgelistet")
+        val results = MpreisSource(recorder.client).refresh(listOf(stored, gone), region)
+
+        val request = recorder.requests.single()
+        assertEquals(HttpMethod.Get, request.method)
+        assertEquals(listOf("87559", "999999"), request.url.parameters.getAll("productIds[]"))
+        val found = results[stored.key] as RefreshResult.Found
+        assertEquals(stored, found.offer.product)
+        assertEquals(Cents(157), found.offer.price)
+        assertEquals(RefreshResult.NotFound, results[gone.key])
+    }
+
+    // --- Lidl ---
+
+    /** www.lidl.at search "milch": one of the two hits (an offer from 21.12.), trimmed to the fields Körb reads. */
+    private val lidlLive = """{"type":"search","q":"milch","numFound":2,"items":[{"type":"product","code":"11372158","gridbox":{"data":{"productId":11372158,"erpNumber":"11372158","fullTitle":"SALZBURGMILCH Bergbauern H-Vollmilch","brand":{"name":"SALZBURGMILCH","url":"/q/search?q=salzburgmilch","showBrand":true},"canonicalUrl":"/p/salzburgmilch-bergbauern-h-vollmilch/p11372158","storeStartDate":1797807600,"storeEndDate":1797980399,"keyfacts":{"title":"Bergbauern H-Vollmilch"},"image_V1":{"image":"https://www.lidl.at/assets/gcpded00ea48b3a46fc811c1b6502648e80.png","accessibility":"SalzburgMilch Premium Bergbauern H-Milch 3,5% Fett."},"price":{"price":0.89,"packaging":{"text":"Je 1 l"},"currencyCode":"EUR"},"stockAvailability":{"badgeInfo":{"badges":[{"text":"in der Filiale von 21.12. - 22.12.","type":"IN_STORE_FROM_FUTURE_DATE_RANGE"}]}}},"meta":{"ean":"9004584021667"}}}]}"""
+
+    @Test fun lidlLiveCapture() {
+        val before = LidlSource.parseSearchResponse(lidlLive, Instant.parse("2026-12-17T12:00:00Z")).single()
+        assertEquals(ProductKey(Chain.LIDL, "11372158"), before.product.key)
+        assertEquals("SALZBURGMILCH Bergbauern H-Vollmilch", before.product.name)
+        assertEquals("SALZBURGMILCH", before.product.brand)
+        assertEquals("9004584021667", before.product.gtin)
+        assertEquals(Quantity(1000.0, BaseUnit.MILLILITER), before.product.quantity)
+        assertEquals(Cents(89), before.price)
+        assertEquals("https://www.lidl.at/p/salzburgmilch-bergbauern-h-vollmilch/p11372158", before.product.webUrl)
+        // the offer starts on 21.12.: not available yet
+        assertTrue(!before.available)
+        assertEquals("in der Filiale von 21.12. - 22.12.", before.promoText)
+
+        val during = LidlSource.parseSearchResponse(lidlLive, Instant.parse("2026-12-21T12:00:00Z")).single()
+        assertTrue(during.available)
+    }
+
+    @Test fun lidlSearchRequestAndEmptyAnswer() = runTest {
+        val recorder = Recorder {
+            """{"type":"empty","version":"v2.0.0","engine":"ldt-searcher","q":"Monster Energy Ultra White","locale":"de_AT","assortment":"AT","resultType":"empty"}"""
+        }
+        val offers = LidlSource(recorder.client).search("Monster Energy Ultra White", region, 30)
+        val url = recorder.requests.single().url
+        assertEquals("www.lidl.at", url.host)
+        assertEquals("/q/api/search", url.encodedPath)
+        assertEquals("Monster Energy Ultra White", url.parameters["q"])
+        assertEquals("AT", url.parameters["assortment"])
+        assertEquals("30", url.parameters["fetchsize"])
+        assertTrue(offers.isEmpty())
+    }
+}

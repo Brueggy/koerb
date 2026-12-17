@@ -12,7 +12,11 @@ import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
 import at.koerb.sources.BillaSource
 import at.koerb.sources.ChainSource
+import at.koerb.sources.DmSource
+import at.koerb.sources.HoferSource
 import at.koerb.sources.LidlSource
+import at.koerb.sources.MpreisSource
+import at.koerb.sources.PennySource
 import at.koerb.sources.SparSource
 import at.koerb.sources.createHttpClient
 import io.ktor.client.HttpClient
@@ -34,7 +38,10 @@ class AppContainer(
         BillaSource(http),
         SparSource(http),
         LidlSource(http),
-        // HoferSource: Phase 1 (see PLAN.md §3).
+        HoferSource(http),
+        PennySource(http),
+        MpreisSource(http),
+        DmSource(http),
     ).associateBy { it.chain }
 
     val search = SearchService(sources, repository)

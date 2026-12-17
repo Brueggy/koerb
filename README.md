@@ -22,9 +22,11 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 |---|---|
 | BILLA | ✅ works (search and product data checked against live responses) |
 | SPAR | ✅ works again via the search API behind the SPAR app (checked against live responses) |
-| Lidl | ⚠️ answers, but Lidl's online range has almost no food |
-| HOFER | ⚠️ not connected yet: the site blocks plain HTTP clients; planned via an in-app WebView |
-| PENNY, MPREIS, dm | planned (dm's API answers and includes barcodes) |
+| HOFER | ✅ works via the product search behind hofer.at; upcoming Aktionsartikel show as "ab …" |
+| PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers |
+| MPREIS | ✅ works, with barcodes; prices come from one reference store for now |
+| dm | ✅ works, with barcodes, so scanned drugstore items match exactly |
+| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range |
 
 ## Build
 
