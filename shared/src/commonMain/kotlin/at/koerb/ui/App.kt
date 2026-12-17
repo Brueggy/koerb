@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
 import at.koerb.ChainSearchResult
 import at.koerb.PlatformActions
+import at.koerb.compare.ProductComparison
 import at.koerb.data.BasketHistory
 import at.koerb.data.BasketRow
 import at.koerb.data.HistorySource
@@ -104,6 +106,7 @@ private sealed interface SearchState {
     data object Loading : SearchState
     data class Results(val results: List<ChainSearchResult>) : SearchState
     data class Comparison(val comparison: ScanComparison) : SearchState
+    data class Compare(val comparison: ProductComparison) : SearchState
     data class Failed(val message: String) : SearchState
 }
 
@@ -113,6 +116,12 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
     var query by remember { mutableStateOf("") }
     var state by remember { mutableStateOf<SearchState>(SearchState.Idle) }
     var message by remember { mutableStateOf<String?>(null) }
+    var lastResults by remember { mutableStateOf<SearchState.Results?>(null) }
+    var collapsed by remember { mutableStateOf(emptySet<Chain>()) }
+    var showAll by remember { mutableStateOf(emptySet<Chain>()) }
+    val listState = rememberLazyListState()
+    val basket by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
+    val inBasket = remember(basket) { basket.mapTo(HashSet()) { it.productKey } }
 
     fun run(block: suspend () -> SearchState) {
         scope.launch {
@@ -125,13 +134,20 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             }
         }
     }
-    val addToBasket: (Offer) -> Unit = { offer ->
+    val toggleBasket: (Offer) -> Unit = { offer ->
         scope.launch {
-            container.repository.addToBasket(offer)
-            message = "Im Korb: ${offer.product.name}"
-            platform.requestHistoryImport()
+            val key = offer.product.key.asString()
+            if (key in inBasket) {
+                container.repository.removeFromBasket(key)
+                message = "Aus dem Korb: ${offer.product.name}"
+            } else {
+                container.repository.addToBasket(offer)
+                message = "Im Korb: ${offer.product.name}"
+                platform.requestHistoryImport()
+            }
         }
     }
+    val compareOffer: (Offer) -> Unit = { offer -> run { SearchState.Compare(container.compare.compare(offer)) } }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -144,7 +160,16 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = { run { SearchState.Results(container.search.search(query.trim())) } },
+                onClick = {
+                    collapsed = emptySet()
+                    showAll = emptySet()
+                    run {
+                        SearchState.Results(container.search.search(query.trim())).also {
+                            lastResults = it
+                            listState.scrollToItem(0)
+                        }
+                    }
+                },
                 enabled = query.isNotBlank() && state != SearchState.Loading,
             ) { Text("Suchen") }
         }
@@ -162,32 +187,33 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
 
         when (val s = state) {
             SearchState.Idle -> Text(
-                "Suche ein Produkt oder scanne einen Barcode. Gesucht wird in allen Ketten deines Bundeslands.",
+                "Suche ein Produkt oder scanne einen Barcode. Gesucht wird in allen Ketten deines Bundeslands. " +
+                    "Tippe auf ein Produkt, um seinen Preis in allen Ketten zu vergleichen.",
                 modifier = Modifier.padding(top = 16.dp),
             )
             SearchState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))
             is SearchState.Failed -> Text("Fehler: ${s.message}", modifier = Modifier.padding(top = 16.dp))
-            is SearchState.Results -> SearchResults(s.results, addToBasket)
-            is SearchState.Comparison -> ComparisonView(s.comparison, addToBasket)
+            is SearchState.Results -> SearchResults(
+                s.results,
+                inBasket = inBasket,
+                collapsed = collapsed,
+                onToggleCollapsed = { chain -> collapsed = if (chain in collapsed) collapsed - chain else collapsed + chain },
+                showAll = showAll,
+                onShowAll = { chain -> showAll = showAll + chain },
+                listState = listState,
+                onToggleBasket = toggleBasket,
+                onCompare = compareOffer,
+            )
+            is SearchState.Comparison -> ComparisonView(s.comparison, inBasket, toggleBasket)
+            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = {
+                state = lastResults ?: SearchState.Idle
+            })
         }
     }
 }
 
 @Composable
-private fun SearchResults(results: List<ChainSearchResult>, onAdd: (Offer) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        results.forEach { result ->
-            item(key = "header-${result.chain.name}") {
-                val suffix = result.error?.let { " – $it" } ?: " (${result.offers.size})"
-                Text(result.chain.displayName + suffix, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-            }
-            items(result.offers, key = { it.product.key.asString() }) { offer -> OfferCard(offer, note = null, onAdd = onAdd) }
-        }
-    }
-}
-
-@Composable
-private fun ComparisonView(comparison: ScanComparison, onAdd: (Offer) -> Unit) {
+private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, onToggleBasket: (Offer) -> Unit) {
     val cheapest = comparison.cheapest
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
         item(key = "reference") {
@@ -208,10 +234,13 @@ private fun ComparisonView(comparison: ScanComparison, onAdd: (Offer) -> Unit) {
                     else -> OfferCard(
                         best.offer,
                         note = matchNote(best, chainResult === cheapest, sizeKnown = comparison.reference?.quantity != null),
-                        onAdd = onAdd,
+                        inBasket = best.offer.product.key.asString() in inBasket,
+                        onToggleBasket = onToggleBasket,
                     )
                 }
-                chainResult.alternatives.filter { it.score >= 0.2 }.take(2).forEach { OfferCard(it.offer, note = "ähnlich", onAdd = onAdd) }
+                chainResult.alternatives.filter { it.score >= 0.2 }.take(2).forEach {
+                    OfferCard(it.offer, note = "ähnlich", inBasket = it.offer.product.key.asString() in inBasket, onToggleBasket = onToggleBasket)
+                }
             }
         }
     }
@@ -223,10 +252,18 @@ private fun matchNote(match: Match, cheapest: Boolean, sizeKnown: Boolean): Stri
     if (sizeKnown && !match.sameSize && match.offer.product.quantity != null) append(" · andere Größe")
 }
 
+/** A chain's offer. Tapping it compares its price in every chain when [onCompare] is given. */
 @Composable
-private fun OfferCard(offer: Offer, note: String?, onAdd: ((Offer) -> Unit)?) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun OfferCard(
+    offer: Offer,
+    note: String?,
+    inBasket: Boolean = false,
+    onToggleBasket: ((Offer) -> Unit)? = null,
+    onCompare: ((Offer) -> Unit)? = null,
+) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).let { if (onCompare != null) it.clickable { onCompare(offer) } else it }) {
+        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -240,12 +277,27 @@ private fun OfferCard(offer: Offer, note: String?, onAdd: ((Offer) -> Unit)?) {
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                if (!offer.available) Text("derzeit nicht verfügbar", style = MaterialTheme.typography.bodySmall)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(offer.price.format(), style = MaterialTheme.typography.titleMedium)
                 offer.unitPrice?.let { Text(it.format(), style = MaterialTheme.typography.bodySmall) }
-                if (onAdd != null) TextButton(onClick = { onAdd(offer) }) { Text("+ Korb") }
+                offer.multiBuy?.let { deal ->
+                    Text(
+                        "${deal.pricePerItem.format()}/Stk. ab ${deal.quantity}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onCompare != null) TextButton(onClick = { onCompare(offer) }) { Text("Preise vergleichen") }
+            Spacer(Modifier.weight(1f))
+            if (onToggleBasket != null) {
+                TextButton(onClick = { onToggleBasket(offer) }) { Text(if (inBasket) "✓ Im Korb" else "+ Korb") }
+            }
+        }
         }
     }
 }
@@ -258,6 +310,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
     val rows by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
     val lastRefresh by remember { container.repository.observeLastSuccessfulRefresh() }.collectAsState(initial = null)
     val history by remember { container.repository.observeBasketHistory() }.collectAsState(initial = BasketHistory.EMPTY)
+    var compareState by remember { mutableStateOf<BasketCompareState>(BasketCompareState.None) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -277,8 +330,30 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                 .groupBy { it.chain }
                 .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.priceCents!! }).format()} (${items.size})" }
             Text("Summe je Kette: " + totals.joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        compareState = BasketCompareState.Running(0, rows.size)
+                        compareState = try {
+                            val offers = container.repository.basketSnapshot().mapNotNull { it.currentOffer() }
+                            BasketCompareState.Done(
+                                container.compare.compareBasket(offers) { done, total -> compareState = BasketCompareState.Running(done, total) },
+                            )
+                        } catch (e: Exception) {
+                            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+                            BasketCompareState.Failed(e.message ?: "Fehler")
+                        }
+                    }
+                },
+                enabled = compareState !is BasketCompareState.Running,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            ) { Text("🏆 Günstigsten Markt für den Korb finden") }
+            if (compareState is BasketCompareState.Running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
         }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (compareState != BasketCompareState.None) {
+                item(key = "basket-compare") { BasketCompareCard(compareState, onClose = { compareState = BasketCompareState.None }) }
+            }
             if (rows.isNotEmpty()) item(key = "basket-summary") { BasketSummaryCard(history.basket) }
             items(rows, key = { it.productKey }) { row ->
                 BasketRowCard(

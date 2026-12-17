@@ -37,4 +37,11 @@ data class Offer(
 ) {
     val isPromo: Boolean get() = regularPrice != null && regularPrice > price
     val unitPrice: UnitPrice? get() = product.quantity?.unitPrice(price)
+
+    /** A multi-buy deal ("1+1", "ab 2 Stk je € 2,49") found in [promoText]. */
+    val multiBuy: MultiBuy? get() = MultiBuy.parse(promoText, price)
+
+    /** What one item costs when you take the multi-buy deal; [price] without one. */
+    val bestItemPrice: Cents get() = multiBuy?.pricePerItem ?: price
+    val bestUnitPrice: UnitPrice? get() = product.quantity?.unitPrice(bestItemPrice)
 }

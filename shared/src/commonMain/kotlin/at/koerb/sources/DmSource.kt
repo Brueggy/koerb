@@ -6,6 +6,7 @@ import at.koerb.model.Offer
 import at.koerb.model.PriceScope
 import at.koerb.model.Product
 import at.koerb.model.ProductKey
+import at.koerb.model.Quantity
 import at.koerb.model.QuantityParser
 import at.koerb.model.RegionContext
 import io.ktor.client.HttpClient
@@ -50,6 +51,15 @@ class DmSource(
         const val SEARCH_URL = "https://product-search.services.dmtech.com/at/search/crawl"
         private const val WEB_BASE = "https://www.dm.at"
 
+        /** The longest run of leading words that reads as a size: "500 ml EINWEG mit Pfand" -> 500 ml. */
+        internal fun leadingQuantity(text: String): Quantity? {
+            val words = text.trim().split(Regex("""\s+"""))
+            for (n in words.size downTo 1) {
+                QuantityParser.parse(words.take(n).joinToString(" "))?.let { return it }
+            }
+            return null
+        }
+
         fun parseSearchResponse(body: String): List<Offer> {
             val root = lenientJson.parseToJsonElement(body).obj() ?: return emptyList()
             return root["products"].arr().orEmpty().mapNotNull(::parseItem)
@@ -61,9 +71,8 @@ class DmSource(
             val title = item.string("title") ?: item.string("tileData", "title", "tileHeadline") ?: return null
             val brand = item.string("brandName") ?: item.string("tileData", "brand", "name")
 
-            // "Alpenmilch haltbar 3,5%, 1 l": the size comes after the last comma
-            val sizeText = title.substringAfterLast(", ", "").takeIf { it.isNotBlank() }
-            val quantity = sizeText?.let(QuantityParser::parse)
+            // "Alpenmilch haltbar 3,5%, 1 l" or "Cola Zero, 500 ml EINWEG mit Pfand": the size follows the last comma
+            val quantity = title.substringAfterLast(", ", "").takeIf { it.isNotBlank() }?.let(::leadingQuantity)
             val bareTitle = if (quantity != null) title.substringBeforeLast(", ") else title
             val name = if (brand == null || bareTitle.startsWith(brand, ignoreCase = true)) bareTitle else "$brand $bareTitle"
 

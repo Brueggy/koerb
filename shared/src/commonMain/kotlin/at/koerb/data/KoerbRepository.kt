@@ -76,6 +76,11 @@ data class BasketEntry(
     val product: Product,
     val latest: PriceObservationEntity?,
 ) {
+    /** The product at its newest known price, or null before the first observation. */
+    fun currentOffer(): Offer? = latest?.let {
+        Offer(product, PriceScope.parse(it.scope), Cents(it.priceCents), it.regularPriceCents?.let(::Cents), it.promoText, it.available)
+    }
+
     fun watchedItem() = WatchedItem(
         productKey = item.productKey,
         productName = product.name,

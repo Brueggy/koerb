@@ -1,11 +1,14 @@
 package at.koerb
 
 import at.koerb.alerts.PriceChangeDetector
+import at.koerb.compare.PriceCompareService
+import at.koerb.compare.SearchTerms
 import at.koerb.data.KoerbDatabase
 import at.koerb.data.KoerbRepository
 import at.koerb.history.HistoryImporter
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.RegionContext
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.BasketRefresher
 import at.koerb.scan.OpenFoodFactsClient
@@ -47,6 +50,7 @@ class AppContainer(
 
     val search = SearchService(sources, repository)
     val scanCompare = ScanCompareService(search, OpenFoodFactsClient(http))
+    val compare = PriceCompareService(search)
     val refresher = BasketRefresher(repository, sources, PriceChangeDetector(), clock)
     val historyImporter = HistoryImporter(repository, http)
 }
@@ -66,25 +70,55 @@ interface PlatformActions {
     fun requestHistoryImport(force: Boolean = false)
 }
 
-data class ChainSearchResult(val chain: Chain, val offers: List<Offer>, val error: String? = null)
+data class ChainSearchResult(
+    val chain: Chain,
+    val offers: List<Offer>,
+    val error: String? = null,
+    /** Only when [offers] is empty: hits that match most of the search words. */
+    val similar: List<Offer> = emptyList(),
+)
 
 /** Searches all chains that exist in the user's Bundesland, in parallel; one failing chain doesn't hide the others. */
 class SearchService(
     private val sources: Map<Chain, ChainSource>,
     private val repository: KoerbRepository,
 ) {
-    /** One result per chain that exists in the user's Bundesland; chains without an adapter say so. */
-    suspend fun search(query: String): List<ChainSearchResult> = coroutineScope {
+    /**
+     * For the search screen: only hits that contain every search word, closest first. When a chain has none,
+     * hits with most of the words are offered as similar; if its answer has none of those either and the search
+     * has 3+ words, the chain is asked once more without the last word (Spar finds nothing for
+     * "monster ultra white" but has other Monster Ultra flavours).
+     */
+    suspend fun search(query: String): List<ChainSearchResult> {
+        val terms = SearchTerms(query)
+        return eachChain { source, region ->
+            var split = terms.split(source.search(query, region))
+            val broader = terms.broader()
+            if (split.exact.isEmpty() && split.similar.isEmpty() && broader != null) {
+                split = terms.split(source.search(broader, region))
+            }
+            ChainSearchResult(source.chain, split.exact, similar = split.similar)
+        }
+    }
+
+    /** The chains' own answers, unfiltered, for matching code that judges the hits itself (scan, comparisons). */
+    suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> =
+        eachChain(skip) { source, region -> ChainSearchResult(source.chain, source.search(query, region)) }
+
+    private suspend fun eachChain(
+        skip: Set<Chain> = emptySet(),
+        block: suspend (ChainSource, RegionContext) -> ChainSearchResult,
+    ): List<ChainSearchResult> = coroutineScope {
         val region = repository.regionContext()
         region.visibleChains()
-            .filter { it.status != SourceStatus.PRESENCE_ONLY }
+            .filter { it.status != SourceStatus.PRESENCE_ONLY && it !in skip }
             .map { chain ->
                 val source = sources[chain]
                 async {
                     when {
                         source == null -> ChainSearchResult(chain, emptyList(), NOT_CONNECTED)
                         else -> try {
-                            ChainSearchResult(chain, source.search(query, region))
+                            block(source, region)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

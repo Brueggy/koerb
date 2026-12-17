@@ -234,6 +234,7 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
 - Price history: change vs. last week / month / year and the lowest price, per item and for the whole basket, plus "Tiefstpreis seit …" in notifications.
 - Older history from the Heisse Preise archive (§6): on-phone, Wi-Fi-only import with matching for every chain (id, barcode, or name + size), gaps marked, DB version 2. Tested against the real archive (277,133 items, 2.1 s on the Mac). Not yet run on a phone.
 - Compose screens Suche (with scan), Korb and Einstellungen.
+- 17.12.2026: search keeps only hits with every search word (similar hits when there's none; one broader retry for 3+ words); collapsible chain sections; same-product comparison across chains (barcode, or same brand + every product word; unsure matches marked); multi-buy deals as a per-item price; cheapest chain for the whole basket. Matching store brands to each other (Ja! Natürlich vs. Natur*pur vs. dmBio) is not done: it needs a curated mapping and is easy to get wrong.
 
 **Checked on 15 Dec 2026, on this Mac:**
 - `./gradlew :shared:testAndroidHostTest`: **44 tests in 10 suites, all pass.** They cover money, pack sizes, Bundesland, the refresh policy (including a DST day), change detection, the notification text, the Billa/Spar/Lidl parsers (Billa against live JSON), scan matching, and item and basket price history.

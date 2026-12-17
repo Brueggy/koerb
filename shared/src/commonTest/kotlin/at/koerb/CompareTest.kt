@@ -1,0 +1,221 @@
+package at.koerb
+
+import at.koerb.compare.BasketComparison
+import at.koerb.compare.ChainPrice
+import at.koerb.compare.ProductComparison
+import at.koerb.compare.SameProduct
+import at.koerb.compare.SameProductMatch
+import at.koerb.compare.SearchTerms
+import at.koerb.compare.Words
+import at.koerb.model.BaseUnit
+import at.koerb.model.Cents
+import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
+import at.koerb.model.Offer
+import at.koerb.model.PriceScope
+import at.koerb.model.Product
+import at.koerb.model.ProductKey
+import at.koerb.model.Quantity
+import at.koerb.sources.DmSource
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Search filtering and price comparison, with product names the shops returned live on 17.12.2026. */
+class CompareTest {
+    private var nextId = 0
+    private fun offer(chain: Chain, name: String, brand: String?, ml: Double?, cents: Long, gtin: String? = null) = Offer(
+        Product(ProductKey(chain, "${nextId++}"), name, brand, ml?.let { Quantity(it, BaseUnit.MILLILITER) }, gtin),
+        PriceScope.National,
+        Cents(cents),
+    )
+    private fun names(offers: List<Offer>) = offers.map { it.product.name }
+
+    private val billaCola = listOf(
+        offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 1500.0, 249),
+        offer(Chain.BILLA, "fritz-kola", "fritz-kola", 330.0, 155),
+        offer(Chain.BILLA, "ORGANICS Simply Cola by Red Bull", "Red Bull", 330.0, 159),
+        offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165),
+        offer(Chain.BILLA, "BILLA Picknickkorb Jausenzeit", null, null, 2490),
+        offer(Chain.BILLA, "Coca Cola Zero Minicans 12er", "Coca Cola", 1800.0, 949),
+        offer(Chain.BILLA, "Coca Cola Zero Zero", "Coca Cola", 500.0, 165),
+        offer(Chain.BILLA, "Clever Cola Zero", "CLEVER", 1500.0, 69),
+        offer(Chain.BILLA, "Gönrgy Energy Cola-Cherry Zero", "Gönrgy", 500.0, 149),
+    )
+
+    @Test fun searchKeepsOnlyHitsWithEveryWord() {
+        val split = SearchTerms("coca cola zero").split(billaCola)
+        assertEquals(
+            listOf("Coca Cola Zero", "Coca Cola Zero", "Coca Cola Zero Minicans 12er", "Coca Cola Zero Zero"),
+            names(split.exact),
+        )
+        assertTrue(split.similar.isEmpty())
+
+        // Hofer's own search adds chocolate ("cola" sits inside "chocolate") and other Coca-Cola drinks
+        val hofer = listOf(
+            offer(Chain.HOFER, "COCA-COLA Limonaden, Coca-Cola Zero", "COCA-COLA", 500.0, 165),
+            offer(Chain.HOFER, "COCA-COLA Limonaden, Light", "COCA-COLA", 2000.0, 199),
+            offer(Chain.HOFER, "COCA-COLA Limonaden, Zero", "COCA-COLA", 2000.0, 199),
+            offer(Chain.HOFER, "MATTEL Kartenspiele, UNO Zero", "MATTEL", null, 499),
+            offer(Chain.HOFER, "GOURMET FINEST CUISINE Chocolate Sticks Deluxe, Orange", "GOURMET FINEST CUISINE", null, 229),
+        )
+        assertEquals(
+            listOf("COCA-COLA Limonaden, Coca-Cola Zero", "COCA-COLA Limonaden, Zero"),
+            names(SearchTerms("coca cola zero").split(hofer).exact),
+        )
+    }
+
+    @Test fun similarOnlyWhenNothingMatchesEveryWord() {
+        val terms = SearchTerms("monster ultra white")
+        val hoferJunk = listOf(
+            offer(Chain.HOFER, "Schlumberger Sekt, Ice White", null, 750.0, 789),
+            offer(Chain.HOFER, "Bilderbuch zum Vorlesen, Grumm Monster", null, null, 399),
+            offer(Chain.HOFER, "HAMMER Kraftstation Ultra", null, null, 47900),
+        )
+        val none = terms.split(hoferJunk)
+        assertTrue(none.exact.isEmpty() && none.similar.isEmpty())
+        assertEquals("monster ultra", terms.broader())
+
+        val mpreis = listOf(
+            offer(Chain.MPREIS, "Monster Energy Ultra 0,5 Liter", "Monster", 500.0, 169),
+            offer(Chain.MPREIS, "Monster Ultra Paradise 0,5 Liter", "Monster", 500.0, 169),
+            offer(Chain.MPREIS, "Toffifee White Chocolate", "Storck", null, 169),
+        )
+        val similar = terms.split(mpreis)
+        assertTrue(similar.exact.isEmpty())
+        assertEquals(listOf("Monster Energy Ultra 0,5 Liter", "Monster Ultra Paradise 0,5 Liter"), names(similar.similar))
+
+        assertNull(SearchTerms("monster white").broader()) // two words: no similar hits, no second request
+        assertTrue(SearchTerms("monster white").split(mpreis).similar.isEmpty())
+    }
+
+    @Test fun wordMatching() {
+        assertTrue(Words.matchesAny("kase", Words.all("Butterkäse")))
+        assertTrue(Words.matchesAny(Words.normalize("kaese"), Words.all("Käse")))
+        assertTrue(Words.matchesAny("milch", Words.all("Bergbauern H-Vollmilch")))
+        assertTrue(Words.matchesAny("tomaten", Words.all("Tomate rot")))
+        assertTrue(Words.matchesAny("cocacola", Words.all("Coca Cola")))
+        assertFalse(Words.matchesAny("cola", Words.all("Chocolate Sticks")))
+        assertFalse(Words.matchesAny("ei", Words.all("Weißwein")))
+    }
+
+    @Test fun sameProductAcrossChains() {
+        val billa = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165).product
+        val spar = listOf(
+            offer(Chain.SPAR, "Coca Cola Zero Zucker Zero Koffein", "Coca Cola", 500.0, 165),
+            offer(Chain.SPAR, "Coca-Cola zero  0,33l Dose", "Coca-Cola zero  0,33l Dose", 330.0, 139),
+            offer(Chain.SPAR, "Coca-Cola Zero  0,5l Pet Fl.", "Coca-Cola Zero  0,5l Pet Fl.", 500.0, 165),
+            offer(Chain.SPAR, "Coca Cola Zero Zucker  Lemon", "Coca Cola", 500.0, 165),
+            offer(Chain.SPAR, "Pepsi Cola zero sugar", "Pepsi", 1500.0, 199),
+        )
+        val match = assertNotNull(SameProduct.find(billa, spar))
+        assertEquals("Coca-Cola Zero  0,5l Pet Fl.", match.offer.product.name)
+        assertTrue(match.certain)
+        assertEquals(true, match.sameSize)
+
+        val dm = listOf(offer(Chain.DM, "Coca-Cola Erfrischungsgetränk Cola Zero", "Coca-Cola", 500.0, 170))
+        assertTrue(SameProduct.find(billa, dm)!!.certain)
+
+        // Penny only has multi-product offers, MPreis the wrong size next to other drinks
+        val penny = listOf(offer(Chain.PENNY, "Coca-Cola Original, Zero od. Fanta", null, 330.0, 139))
+        assertNull(SameProduct.find(billa, penny))
+        val mpreis = listOf(
+            offer(Chain.MPREIS, "Pepsi Zero 0,5 Liter", "Pepsi", 500.0, 149),
+            offer(Chain.MPREIS, "Coca-Cola Zero 1,5 Liter", "Coca-Cola", 1500.0, 124),
+        )
+        val otherSize = SameProduct.find(billa, mpreis)!!
+        assertEquals(false, otherSize.sameSize)
+        assertEquals("Coca-Cola Zero 1,5 Liter", otherSize.offer.product.name)
+
+        // never another brand or a flavour as a sure match
+        assertNull(SameProduct.find(billa, listOf(offer(Chain.HOFER, "COCA-COLA Limonaden, Light", "COCA-COLA", 500.0, 165))))
+        assertFalse(SameProduct.find(billa, listOf(spar[3]))!!.certain)
+        assertEquals("Coca Cola Zero", SameProduct.searchQuery(billa))
+    }
+
+    @Test fun monsterUltraWhite() {
+        val billa = offer(Chain.BILLA, "Monster Energy Ultra White", "Monster", 500.0, 169).product
+        val mpreis = offer(Chain.MPREIS, "Monster Energy Ultra 0,5 Liter", "Monster", 500.0, 169)
+        val paradise = offer(Chain.SPAR, "Monster Energy Ultra Paradise zero sugar", "Monster Energy", 500.0, 169)
+        val guess = assertNotNull(SameProduct.find(billa, listOf(mpreis)))
+        assertFalse(guess.certain) // MPreis calls the white can "Monster Energy Ultra": shown, but marked unsure
+        assertNull(SameProduct.find(billa, listOf(paradise)))
+        assertEquals("Monster Ultra White", SameProduct.searchQuery(billa)) // "Energy" says nothing about which drink
+    }
+
+    @Test fun sameBarcodeIsSure() {
+        val dm = offer(Chain.DM, "Alpenmilch haltbar 3,5%", "dmBio", 1000.0, 155, gtin = "4066447372366").product
+        val other = offer(Chain.BILLA, "Bio Milch", "Ja! Natürlich", 1000.0, 149, gtin = "04066447372366")
+        assertTrue(SameProduct.find(dm, listOf(other))!!.sameGtin)
+    }
+
+    @Test fun comparisonAndBasket() {
+        val cola = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165)
+        val chips = offer(Chain.BILLA, "Chips Paprika", "Kelly's", null, 299)
+        fun sure(o: Offer) = SameProductMatch(o, sameGtin = false, sameSize = true, certain = true)
+        val colaCompared = ProductComparison.sorted(
+            cola,
+            listOf(
+                ChainPrice(Chain.BILLA, sure(cola), null),
+                ChainPrice(Chain.SPAR, sure(offer(Chain.SPAR, "Coca-Cola Zero", "Coca-Cola", 500.0, 159)), null),
+                ChainPrice(Chain.HOFER, null, null),
+                ChainPrice(Chain.LIDL, null, "Shop antwortet nicht"),
+            ),
+        )
+        assertEquals(listOf(Chain.SPAR, Chain.BILLA, Chain.HOFER, Chain.LIDL), colaCompared.chains.map { it.chain })
+        assertEquals(Chain.SPAR, colaCompared.cheapest?.chain)
+
+        val chipsCompared = ProductComparison(
+            chips,
+            listOf(
+                ChainPrice(Chain.BILLA, sure(chips), null),
+                ChainPrice(Chain.SPAR, null, null),
+                ChainPrice(Chain.HOFER, sure(offer(Chain.HOFER, "KELLY'S Chips Paprika", "KELLY'S", null, 279)), null),
+            ),
+        )
+        val basket = BasketComparison.of(
+            listOf(cola.product to colaCompared, chips.product to chipsCompared),
+            listOf(Chain.BILLA, Chain.SPAR, Chain.HOFER),
+        )
+        val billa = basket.chains.first { it.chain == Chain.BILLA }
+        assertEquals(Cents(464), billa.total)
+        assertEquals(billa, basket.cheapestComplete) // the only chain with both items
+        assertEquals(listOf(Chain.BILLA, Chain.SPAR, Chain.HOFER), basket.ranked.map { it.chain }) // Hofer € 2,79 (1/2) after Spar € 1,59 (1/2)
+        assertEquals(listOf("Chips Paprika"), basket.chains.first { it.chain == Chain.SPAR }.missing.map { it.name })
+    }
+
+    @Test fun multiBuyDeals() {
+        fun deal(text: String, cents: Long) = MultiBuy.parse(text, Cents(cents))
+        assertEquals(MultiBuy(2, Cents(249)), deal("ab 2 Stk je € 2,49 bis 23.12.", 379)) // PENNY
+        assertEquals(MultiBuy(2, Cents(75)), deal("ab 2 Stk. je € 0,75", 89)) // MPREIS
+        assertEquals(MultiBuy(2, Cents(399)), deal("Mengenvorteil ab 2 Stk. je € 3,99", 489)) // SPAR
+        assertEquals(MultiBuy(2, Cents(100)), deal("1+1 gratis", 199))
+        assertEquals(MultiBuy(3, Cents(133)), deal("2+1", 199))
+        assertEquals(MultiBuy(4, Cents(100)), deal("2+2 Gratis", 199))
+        assertEquals(MultiBuy(2, Cents(150)), deal("2 um € 3,00", 199))
+        assertNull(deal("-24 % bis 23.12.", 249))
+        assertNull(deal("Aktion", 249))
+        assertNull(deal("Coca-Cola 0,5+1", 249)) // not a deal: no lone digits around the plus
+
+        // the deal decides the comparison: Spar's 2 for € 3,00 beats Billa's € 1,65 single price
+        val billa = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165)
+        val spar = offer(Chain.SPAR, "Coca-Cola Zero", "Coca-Cola", 500.0, 199).copy(promoText = "2 um € 3,00")
+        fun sure(o: Offer) = SameProductMatch(o, sameGtin = false, sameSize = true, certain = true)
+        val compared = ProductComparison.sorted(billa, listOf(ChainPrice(Chain.BILLA, sure(billa), null), ChainPrice(Chain.SPAR, sure(spar), null)))
+        assertEquals(Chain.SPAR, compared.cheapest?.chain)
+        assertEquals(Cents(150), spar.bestItemPrice)
+
+        val basket = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.SPAR))
+        assertEquals(Chain.SPAR, basket.cheapestComplete?.chain) // with the deal
+        assertEquals(Chain.BILLA, basket.cheapestCompleteSingle?.chain) // buying just one
+    }
+
+    @Test fun dmSizeBeforeExtraWords() {
+        assertEquals(Quantity(500.0, BaseUnit.MILLILITER), DmSource.leadingQuantity("500 ml EINWEG mit Pfand"))
+        assertEquals(Quantity(1000.0, BaseUnit.MILLILITER), DmSource.leadingQuantity("1 l"))
+        assertNull(DmSource.leadingQuantity("EINWEG"))
+    }
+}

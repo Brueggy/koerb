@@ -85,7 +85,7 @@ class ScanCompareService(
     suspend fun compare(gtin: String): ScanComparison {
         val code = gtin.filter(Char::isDigit)
         val reference = openFoodFacts.lookup(code)
-        val results: List<ChainSearchResult> = search.search(reference?.searchQuery() ?: code)
+        val results: List<ChainSearchResult> = search.searchRaw(reference?.searchQuery() ?: code)
         val matchAgainst = reference ?: ReferenceProduct(gtin = code, name = code)
         return ScanComparison(
             gtin = code,

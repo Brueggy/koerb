@@ -8,7 +8,10 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 
 ## What it does
 
-- **Search** across the chains that have stores in your Bundesland.
+- **Search** across the chains that have stores in your Bundesland. Only hits that contain every search word are shown (the shops' own searches add unrelated products); a chain without an exact hit shows its closest ones as "ähnlich". Each chain's section can be collapsed, and products already in the basket stay visible when it is.
+- **Price comparison:** tap a product to see the same brand and product in every chain, cheapest first, like a price comparison site. Without a barcode Körb compares names, so unsure matches are marked.
+- **Multi-buy deals** (1+1, 2+1, 2+2, "ab 2 Stk. je …", "2 um € 3") count as a price per item in every comparison, next to the single price.
+- **Cheapest shop for the basket:** compares the whole basket in every chain and names the cheapest one that has everything, with and without multi-buy deals.
 - **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
 - **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day.
 - **Notifications** when a price drops, rises, reaches your target price, or hits a new low ("Tiefstpreis seit einem Jahr").
