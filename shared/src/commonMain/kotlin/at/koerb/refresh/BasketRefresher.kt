@@ -7,6 +7,7 @@ import at.koerb.data.toSnapshot
 import at.koerb.model.Chain
 import at.koerb.sources.ChainSource
 import at.koerb.sources.RefreshResult
+import at.koerb.sources.shopErrorText
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
@@ -53,7 +54,7 @@ class BasketRefresher(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failed[chain] = e.message ?: "Fehler"
+                failed[chain] = shopErrorText(e)
                 continue
             }
 

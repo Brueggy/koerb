@@ -68,7 +68,7 @@ class MpreisSource(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val reason = e.message ?: e::class.simpleName ?: "error"
+            val reason = shopErrorText(e)
             return products.associate { it.key to RefreshResult.Failed(reason) }
         }
         return products.associate { product ->

@@ -19,16 +19,21 @@ import at.koerb.scan.ScanComparison
 import at.koerb.sources.BillaSource
 import at.koerb.sources.LidlSource
 import at.koerb.sources.SparSource
+import at.koerb.sources.createHttpClient
+import at.koerb.sources.shopErrorText
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -104,6 +109,18 @@ class SourceParsingTest {
     }
 
     /** Spar answers "no hits" for the same search (captured 17.12.2026, sort options trimmed). */
+    @Test fun shopErrorsAreShortGermanText() = runTest {
+        suspend fun errorFor(status: HttpStatusCode): String {
+            val http = createHttpClient(MockEngine { respondError(status) })
+            val e = assertFailsWith<Exception> { LidlSource(http).search("Milch", RegionContext(Bundesland.WIEN), 30) }
+            return shopErrorText(e)
+        }
+        // Lidl's search answered 401 without a body on 17.12.2026; the raw Ktor message holds the whole URL
+        assertEquals("lehnt die Anfrage gerade ab (Fehler 401), später nochmal versuchen", errorFor(HttpStatusCode.Unauthorized))
+        assertEquals("Server-Problem beim Shop (Fehler 503)", errorFor(HttpStatusCode.ServiceUnavailable))
+        assertEquals("unerwartete Antwort vom Shop", shopErrorText(SerializationException("Unexpected JSON token")))
+    }
+
     @Test fun sparSearchRequestAndEmptyAnswer() = runTest {
         var requested: Url? = null
         val http = HttpClient(MockEngine { request ->

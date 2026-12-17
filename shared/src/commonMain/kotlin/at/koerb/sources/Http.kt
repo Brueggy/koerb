@@ -3,7 +3,11 @@ package at.koerb.sources
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.UserAgent
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
@@ -13,6 +17,8 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.io.IOException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -89,3 +95,22 @@ internal fun JsonObject.bool(vararg path: String): Boolean? = (at(*path) as? Jso
 
 internal fun JsonObject.firstString(vararg keys: String): String? = keys.firstNotNullOfOrNull { string(it) }
 internal fun JsonObject.firstDouble(vararg keys: String): Double? = keys.firstNotNullOfOrNull { double(it) }
+
+/**
+ * Short German text for a failed shop request, shown next to the chain's name ("Lidl – lehnt die Anfrage
+ * gerade ab (Fehler 401)"). Ktor's own messages contain the whole request URL, which says nothing to users.
+ */
+fun shopErrorText(e: Throwable): String = when (e) {
+    is ResponseException -> when (val code = e.response.status.value) {
+        401, 403 -> "lehnt die Anfrage gerade ab (Fehler $code), später nochmal versuchen"
+        404 -> "Suche nicht gefunden (Fehler 404)"
+        429 -> "zu viele Anfragen, später nochmal versuchen"
+        in 500..599 -> "Server-Problem beim Shop (Fehler $code)"
+        else -> "Fehler $code"
+    }
+    is HttpRequestTimeoutException, is ConnectTimeoutException, is SocketTimeoutException -> "keine Antwort (Zeitüberschreitung)"
+    is SerializationException -> "unerwartete Antwort vom Shop"
+    is SourceException -> e.message ?: "Fehler"
+    is IOException -> "keine Verbindung"
+    else -> e.message?.take(80) ?: "Fehler"
+}

@@ -25,7 +25,7 @@ interface ChainSource {
                 if (hit != null) RefreshResult.Found(hit) else RefreshResult.NotFound
             } catch (e: Exception) {
                 if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                RefreshResult.Failed(e.message ?: e::class.simpleName ?: "error")
+                RefreshResult.Failed(shopErrorText(e))
             }
         }
 }

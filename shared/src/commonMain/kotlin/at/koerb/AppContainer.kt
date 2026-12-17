@@ -19,6 +19,7 @@ import at.koerb.sources.MpreisSource
 import at.koerb.sources.PennySource
 import at.koerb.sources.SparSource
 import at.koerb.sources.createHttpClient
+import at.koerb.sources.shopErrorText
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -87,7 +88,7 @@ class SearchService(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            ChainSearchResult(chain, emptyList(), e.message ?: "Fehler")
+                            ChainSearchResult(chain, emptyList(), shopErrorText(e))
                         }
                     }
                 }
