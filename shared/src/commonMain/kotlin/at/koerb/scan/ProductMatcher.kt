@@ -4,9 +4,13 @@ import at.koerb.model.Offer
 import at.koerb.model.Quantity
 import kotlin.math.abs
 
-/** What we know about a scanned product before looking at the chains. */
+/**
+ * What we know about a scanned product before looking at the chains: from the barcode (Open Food Facts)
+ * or, without a barcode, from the text on a photo of the package ([PhotoQuery]).
+ */
 data class ReferenceProduct(
-    val gtin: String,
+    /** null when the product was recognised from a photo. */
+    val gtin: String?,
     val name: String,
     val brand: String? = null,
     val quantity: Quantity? = null,
@@ -16,7 +20,7 @@ data class ReferenceProduct(
         val words = (listOfNotNull(brand) + name).joinToString(" ")
             .split(Regex("""\s+"""))
             .filter { it.isNotBlank() && !it.any(Char::isDigit) }
-        return words.distinctBy { it.lowercase() }.take(5).joinToString(" ").ifBlank { gtin }
+        return words.distinctBy { it.lowercase() }.take(5).joinToString(" ").ifBlank { gtin.orEmpty() }
     }
 }
 
@@ -31,9 +35,13 @@ data class Match(
 /**
  * Ranks a chain's search hits against a scanned product. Pure and deterministic.
  *
- * Score = 0.65 × word overlap of brand+name (Jaccard on normalised words) + bonus for same brand
+ * Score = 0.65 × word overlap of brand+name + bonus for same brand
  * + bonus for same package size (±3 %) − penalty for a different size. Same GTIN short-circuits to 1.0.
  * Weights keep "same words, other size" (e.g. 750 g vs 450 g) clearly below "same words, same size".
+ * Word overlap = average of Jaccard (shared / all words) and the share of the reference's words the candidate
+ * has, so "Monster Energy Ultra Violet" beats "Monster Energy Drink" for a can that says "Monster Energy Ultra".
+ * Words of 5+ letters also count as the same with one letter different, because text read from a photo
+ * has the odd misread letter ("MONSTEP").
  */
 object ProductMatcher {
     const val MIN_SCORE = 0.35
@@ -56,16 +64,16 @@ object ProductMatcher {
     fun match(reference: ReferenceProduct, offer: Offer): Match {
         val product = offer.product
         val sameSize = sameSize(reference.quantity, product.quantity)
-        if (product.gtin != null && normalizeGtin(product.gtin) == normalizeGtin(reference.gtin)) {
+        if (product.gtin != null && reference.gtin != null && normalizeGtin(product.gtin) == normalizeGtin(reference.gtin)) {
             return Match(offer, 1.0, sameGtin = true, sameSize = sameSize ?: true)
         }
 
         val refWords = words(listOfNotNull(reference.brand, reference.name).joinToString(" "))
         val candWords = words(listOfNotNull(product.brand, product.name).joinToString(" "))
-        var score = NAME_WEIGHT * jaccard(refWords, candWords)
+        var score = NAME_WEIGHT * overlap(refWords, candWords)
 
         val refBrand = reference.brand?.let(::words).orEmpty()
-        if (refBrand.isNotEmpty() && candWords.containsAll(refBrand)) score += BRAND_BONUS
+        if (refBrand.isNotEmpty() && refBrand.all { word -> candWords.any { similarWords(word, it) } }) score += BRAND_BONUS
 
         when (sameSize) {
             true -> score += SIZE_BONUS
@@ -95,8 +103,46 @@ object ProductMatcher {
     /** EAN-13 vs. UPC-A/GTIN-14 with leading zeros compare equal. */
     fun normalizeGtin(gtin: String): String = gtin.filter(Char::isDigit).trimStart('0')
 
-    private fun jaccard(a: Set<String>, b: Set<String>): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        return a.intersect(b).size.toDouble() / a.union(b).size
+    /**
+     * 0..1: average of Jaccard and the share of [reference]'s words found in [candidate].
+     * Near-identical words (see [similarWords]) count as shared.
+     */
+    private fun overlap(reference: Set<String>, candidate: Set<String>): Double {
+        if (reference.isEmpty() || candidate.isEmpty()) return 0.0
+        val unmatched = candidate.toMutableSet()
+        var shared = 0
+        for (word in reference) {
+            val partner = unmatched.firstOrNull { it == word } ?: unmatched.firstOrNull { similarWords(word, it) }
+            if (partner != null) {
+                unmatched.remove(partner)
+                shared++
+            }
+        }
+        val jaccard = shared.toDouble() / (reference.size + candidate.size - shared)
+        val recall = shared.toDouble() / reference.size
+        return (jaccard + recall) / 2
+    }
+
+    /** Equal, or both at least 5 letters long and one letter apart (substituted, added or dropped). */
+    fun similarWords(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (a.length < 5 || b.length < 5 || abs(a.length - b.length) > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++
+                j++
+                continue
+            }
+            if (++edits > 1) return false
+            when {
+                a.length > b.length -> i++
+                a.length < b.length -> j++
+                else -> { i++; j++ }
+            }
+        }
+        return edits + (a.length - i) + (b.length - j) <= 1
     }
 }

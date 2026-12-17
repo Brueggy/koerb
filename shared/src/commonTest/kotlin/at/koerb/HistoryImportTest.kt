@@ -305,7 +305,7 @@ private object FixedClock : Clock {
 }
 
 /** In-memory KoerbDao: just enough SQL semantics for the repository tests. */
-private class FakeDao : KoerbDao {
+internal class FakeDao : KoerbDao {
     private val changes = MutableStateFlow(0)
     private val products = mutableMapOf<String, ProductEntity>()
     private val observations = mutableListOf<PriceObservationEntity>()

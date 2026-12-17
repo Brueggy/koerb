@@ -10,6 +10,7 @@ import at.koerb.model.SourceStatus
 import at.koerb.refresh.BasketRefresher
 import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
+import at.koerb.scan.TextLine
 import at.koerb.sources.BillaSource
 import at.koerb.sources.ChainSource
 import at.koerb.sources.LidlSource
@@ -56,6 +57,12 @@ interface PlatformActions {
      * [force] skips the once-a-day limit (button in Einstellungen).
      */
     fun requestHistoryImport(force: Boolean = false)
+
+    /**
+     * Photo of a package (taken now, or picked from the gallery if [fromGallery]) -> its lines of text,
+     * read on the phone. null if cancelled or unavailable; an empty list if the photo has no text.
+     */
+    suspend fun readPackageText(fromGallery: Boolean): List<TextLine>? = null
 }
 
 data class ChainSearchResult(val chain: Chain, val offers: List<Offer>, val error: String? = null)
@@ -65,11 +72,14 @@ class SearchService(
     private val sources: Map<Chain, ChainSource>,
     private val repository: KoerbRepository,
 ) {
-    /** One result per chain that exists in the user's Bundesland; chains without an adapter say so. */
-    suspend fun search(query: String): List<ChainSearchResult> = coroutineScope {
+    /**
+     * One result per chain that exists in the user's Bundesland; chains without an adapter say so.
+     * [only] limits the search to those chains (used for retries).
+     */
+    suspend fun search(query: String, only: Set<Chain>? = null): List<ChainSearchResult> = coroutineScope {
         val region = repository.regionContext()
         region.visibleChains()
-            .filter { it.status != SourceStatus.PRESENCE_ONLY }
+            .filter { it.status != SourceStatus.PRESENCE_ONLY && (only == null || it in only) }
             .map { chain ->
                 val source = sources[chain]
                 async {
