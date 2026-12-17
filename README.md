@@ -16,13 +16,13 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Older history:** prices from before an item was added come from the public [Heisse Preise](https://heisse-preise.io) archive. It is downloaded on the phone, only on Wi-Fi and at most once a day, and only the basket's history is kept. It goes back to 2017 for Billa and Spar, plus older data for dm, Hofer and MPreis. Lidl and Penny have no archive, so their history starts when the item goes into the basket.
 - **Bundesland filter:** chains without stores in your Bundesland are hidden; Billa can use a specific store's prices.
 
-## Shop connections (as of 15 Dec 2026)
+## Shop connections (as of 17 Dec 2026)
 
 | Chain | State |
 |---|---|
-| BILLA | ✅ works (product data checked against a live response) |
-| SPAR | ❌ broken: the search channel was renamed, fix planned for Phase 1 |
-| Lidl | ⚠️ new endpoint written but not tested live |
+| BILLA | ✅ works (search and product data checked against live responses) |
+| SPAR | ✅ works again via the search API behind the SPAR app (checked against live responses) |
+| Lidl | ⚠️ answers, but Lidl's online range has almost no food |
 | HOFER | ⚠️ not connected yet: the site blocks plain HTTP clients; planned via an in-app WebView |
 | PENNY, MPREIS, dm | planned (dm's API answers and includes barcodes) |
 

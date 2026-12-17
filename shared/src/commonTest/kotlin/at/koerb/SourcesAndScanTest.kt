@@ -1,6 +1,7 @@
 package at.koerb
 
 import at.koerb.model.BaseUnit
+import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
@@ -8,6 +9,7 @@ import at.koerb.model.PriceScope
 import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
+import at.koerb.model.RegionContext
 import at.koerb.scan.ChainComparison
 import at.koerb.scan.Match
 import at.koerb.scan.OpenFoodFactsClient
@@ -17,6 +19,14 @@ import at.koerb.scan.ScanComparison
 import at.koerb.sources.BillaSource
 import at.koerb.sources.LidlSource
 import at.koerb.sources.SparSource
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -24,8 +34,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /*
- * Fixtures follow the field names in Heisse Preise's adapters, NOT captured live responses.
- * Phase 1 replaces them with real captures (see PLAN.md §9).
+ * Billa and Spar fixtures are captured live responses. The Lidl fixture still follows the field names in
+ * Heisse Preise's adapter; Phase 1 replaces it with a real capture (see PLAN.md §9).
  */
 class SourceParsingTest {
     /** Captured live from shop.billa.at on 15.12.2026 (category "kuehlwaren", 3 items, marketing text removed). */
@@ -61,27 +71,126 @@ class SourceParsingTest {
         assertTrue(!rougette.isPromo)
     }
 
+    /**
+     * Captured live from shop.billa.at on 17.12.2026: the search "Monster Energy Ultra White" (marketing text,
+     * category path and facets removed). The old /products?searchTerm= call ignored the term and returned the
+     * first 30 products of the whole range.
+     */
+    @Test fun billaSearchUsesTheSearchEndpoint() = runTest {
+        val body = """{"count":30,"offset":0,"total":1,"results":[{"amount":"0.5","brand":{"name":"Monster","slug":"monster"},"category":"Energydrinks","conversionFactor":0.0,"depositType":"SINGLE_USE","inPromotion":false,"images":["https://images.cdn.europe-west1.gcp.commercetools.com/723b2575-66c7-4d92-ae49-82bf1d168d26/00-769798-0137769396-f-KHtFxB.jpg"],"name":"Monster Energy Ultra White","packageLabel":"Dose","packageLabelKey":"ds","price":{"baseUnitLong":"Liter","baseUnitShort":"Liter","basePriceFactor":"1","depositPrice":25,"regular":{"perStandardizedQuantity":338,"tags":["pt-tiefpreis"],"value":169}},"productId":"f5a4ea0e-78c0-435f-a0ab-8faa0b395fd2","medical":false,"sku":"00-769798","slug":"monster-energy-ultra-white-00769798","purchased":false,"volumeLabelKey":"lt","volumeLabelLong":"Liter","volumeLabelShort":"liter","weight":0.55,"weightArticle":false,"weightPieceArticle":false,"weightPerPiece":0,"countryOfOrigin":"Tschechien","badges":["pp-veget","pp-vegan","isdeposittype-singleusedeposit"],"sponsored":false,"maxQuantity":72}],"isTotalTruncated":false}"""
+        var requested: Url? = null
+        val http = HttpClient(MockEngine { request ->
+            requested = request.url
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        val offers = BillaSource(http).search("Monster Energy Ultra White", RegionContext(Bundesland.WIEN), 30)
+
+        val url = assertNotNull(requested)
+        assertEquals("shop.billa.at", url.host)
+        assertEquals("/api/product-discovery/products/search/Monster%20Energy%20Ultra%20White", url.encodedPath)
+        assertEquals("30", url.parameters["pageSize"])
+        assertEquals("false", url.parameters["enablePersonalization"])
+        assertNull(url.parameters["searchTerm"])
+
+        val monster = offers.single()
+        assertEquals(ProductKey(Chain.BILLA, "00-769798"), monster.product.key)
+        assertEquals("Monster Energy Ultra White", monster.product.name)
+        assertEquals("Monster", monster.product.brand)
+        assertEquals(Cents(169), monster.price)
+        assertEquals(Quantity(500.0, BaseUnit.MILLILITER), monster.product.quantity)
+        assertEquals(Cents(338), monster.unitPrice?.price)
+        assertNull(monster.promoText)
+        assertEquals("https://shop.billa.at/produkte/monster-energy-ultra-white-00769798", monster.product.webUrl)
+    }
+
+    /** Spar answers "no hits" for the same search (captured 17.12.2026, sort options trimmed). */
+    @Test fun sparSearchRequestAndEmptyAnswer() = runTest {
+        var requested: Url? = null
+        val http = HttpClient(MockEngine { request ->
+            requested = request.url
+            respond(
+                """{"facets":[],"filters":[],"hits":[],"sortItems":[{"name":"Relevancy","order":"desc","selected":true}],"totalHits":0,"paging":{"currentPage":1,"defaultHitsPerPage":10,"hitsPerPage":30,"pageCount":1},"timedOut":false}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        })
+        val offers = SparSource(http).search("Monster Energy Ultra White", RegionContext(Bundesland.WIEN), 30)
+
+        val url = assertNotNull(requested)
+        assertEquals("api-scp.spar-ics.com", url.host)
+        assertEquals("/ecom/pw/v1/search/v1/search", url.encodedPath)
+        assertEquals("Monster Energy Ultra White", url.parameters["query"])
+        assertEquals("8999", url.parameters["marketId"])
+        assertEquals("30", url.parameters["hitsPerPage"])
+        assertTrue(offers.isEmpty())
+    }
+
     @Test fun billaSkipsItemsWithoutPrice() {
         assertTrue(BillaSource.parseProductsResponse("""{"results":[{"sku":"00-1","name":"Ohne Preis","price":{}}]}""", PriceScope.National).isEmpty())
     }
 
-    @Test fun sparBothResponseShapesAndWeightedItems() {
-        val hit = """{"masterValues":{"product-number":"7230","title":"SPAR Natur*pur","short-description":"Bio-Vollmilch",
-            "short-description-3":"1 l EINWEG","price":1.69,"price-per-unit":"€1.69/L"}}"""
-        val weighted = """{"masterValues":{"product-number":"999","title":"Paradeiser","short-description":"lose",
-            "item-type":"WeightProduct","price":0.5,"price-per-unit":"€3.98/KG"}}"""
-        val flat = SparSource.parseSearchResponse("""{"hits":[$hit,$weighted]}""")
-        val nested = SparSource.parseSearchResponse("""{"hits":{"hits":[$hit]}}""")
-        assertEquals(nested.single(), flat.first())
+    /**
+     * Captured live from api-scp.spar-ics.com on 17.12.2026 (searches "milch", "käse", "bergkäse"; internal badge
+     * and image-alt fields dropped). Covers a normal price, a multi-buy deal, a weighed cheese priced per 100 g with
+     * a promotion, one priced per kg, an "immer billig" product and one without a size.
+     */
+    @Test fun sparLiveCapture() {
+        val body = """{"hits":[
+            {"id":"AT2020000711179","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":1.42,"inAngebot":false,"comparisonPrice_price":1.42,"mengenRabatt":false,"hasAppVoucher":false,"preorderability":false,"preisGesenktType":"KA","hasAktionsPrice":false,"prozentRabatt":false,"immerBillig":false,"comparisonPrice_unit":"L","comparisonPrice_quantity":1,"isPreisGesenkt":false,"basePrice":1.42},"market":"8999"}],"productId":"2020000711179","badgeAltTexts_plp":["AMA Gütesiegel"],"name3":"1 L","name2":"Kärntner Vollmilch","preorderable":false,"name1":"SPAR","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020000711179/HB_{size}px.{ext}","slug":"spar-qualitaetsmarke-kaerntner-vollmilch-p2020000711179"}},
+            {"id":"AT2020001456017","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":3.99,"inAngebot":true,"comparisonPrice_price":9.98,"mengenRabatt":true,"hasAppVoucher":false,"preorderability":false,"preisGesenktType":"KA","promotionBadgeText":"Mengenvorteil ab 2 Stk. je","hasAktionsPrice":false,"prozentRabatt":false,"immerBillig":false,"comparisonPrice_unit":"kg","stattPrice":4.89,"comparisonPrice_quantity":1,"isPreisGesenkt":false,"basePrice":4.89},"market":"8999"}],"productId":"2020001456017","badgeAltTexts_plp":["laktosefrei","gekühlt"],"name3":"400 G","name2":"Fondue Classic","preorderable":false,"name1":"SPAR","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020001456017/HB_{size}px.{ext}","slug":"spar-qualitaetsmarke-fondue-classic-p2020001456017"}},
+            {"id":"AT2020001999323","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":1.99,"inAngebot":true,"comparisonPrice_price":19.9,"mengenRabatt":false,"hasAppVoucher":false,"displayQuantity":100,"preorderability":false,"preisGesenktType":"KA","displayUnit":"g","hasAktionsPrice":true,"prozentRabatt":false,"immerBillig":false,"comparisonPrice_unit":"kg","stattPrice":2.39,"comparisonPrice_quantity":1,"isPreisGesenkt":false,"basePrice":1.99},"market":"8999"}],"productId":"2020001999323","badgeAltTexts_plp":["AMA Gütesiegel","gekühlt"],"name3":"1 KG","name2":"Vorarlberger Bergkäse g.U.","preorderable":false,"name1":"SPAR PREMIUM","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020001999323/HB_{size}px.{ext}","slug":"spar-premium-vorarlberger-bergkaese-g-u-p2020001999323"}},
+            {"id":"AT3788516","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":19.55,"inAngebot":false,"comparisonPrice_price":19.55,"mengenRabatt":false,"hasAppVoucher":false,"preorderability":false,"preisGesenktType":"KA","hasAktionsPrice":false,"prozentRabatt":false,"immerBillig":false,"comparisonPrice_unit":"kg","comparisonPrice_quantity":1,"isPreisGesenkt":false,"basePrice":19.55},"market":"8999"}],"productId":"3788516","badgeAltTexts_plp":["gekühlt"],"name3":"1 KG","name2":"Bergkäse","preorderable":false,"name1":"Sennerei Schnifis","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/3788516/HB_{size}px.{ext}","slug":"vlbg-bergkaese6-mon-ca-300g-p3788516"}},
+            {"id":"AT2020003217210","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":1.49,"inAngebot":false,"comparisonPrice_price":16.56,"mengenRabatt":false,"hasAppVoucher":false,"preorderability":false,"preisGesenktType":"KA","hasAktionsPrice":false,"prozentRabatt":false,"immerBillig":true,"comparisonPrice_unit":"kg","comparisonPrice_quantity":1,"isPreisGesenkt":false,"basePrice":1.49},"market":"8999"}],"productId":"2020003217210","badgeAltTexts_plp":["vegetarisch","laktosefrei","glutenfrei","AMA Gütesiegel","gekühlt"],"name3":"90 G","name2":"Bergkäse aus Heumilch","preorderable":false,"name1":"S-BUDGET","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020003217210/HB_{size}px.{ext}","slug":"s-budget-oesterreichischer-bergkaese-aus-heumilch-p2020003217210"}},
+            {"id":"AT2020004127518","masterValues":{"geoInformation":[{"geoValues":{"available":false,"last_imported_price":"2026-12-16T23:00:09Z","calculatedPrice":2.9,"inAngebot":false,"mengenRabatt":false,"hasAppVoucher":false,"preorderability":true,"preisGesenktType":"KA","hasAktionsPrice":false,"prozentRabatt":false,"immerBillig":false,"isPreisGesenkt":false,"basePrice":2.9},"market":"8999"}],"productId":"2020004127518","badgeAltTexts_plp":["gekühlt","Vorbestellzeit mind. 48 Stunden"],"name2":"\"Caprese\" per Partybrötchen","preorderable":true,"name1":"INTERSPAR Restaurant","productImage_assetUrl":"https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020004127518/HB_{size}px.{ext}","slug":"interspar-restaurant-p2020004127518"}}
+        ],"totalHits":2532}"""
+        val offers = SparSource.parseSearchResponse(body)
+        assertEquals(6, offers.size)
 
-        val milk = flat.first()
-        assertEquals("SPAR Natur*pur Bio-Vollmilch", milk.product.name)
-        assertEquals(Cents(169), milk.price)
+        val milk = offers[0]
+        assertEquals(ProductKey(Chain.SPAR, "2020000711179"), milk.product.key)
+        assertEquals("SPAR Kärntner Vollmilch", milk.product.name)
+        assertEquals("SPAR", milk.product.brand)
+        assertEquals(Cents(142), milk.price)
         assertEquals(Quantity(1000.0, BaseUnit.MILLILITER), milk.product.quantity)
+        assertNull(milk.regularPrice)
+        assertNull(milk.promoText)
+        assertEquals("https://www.spar.at/produktwelt/spar-qualitaetsmarke-kaerntner-vollmilch-p2020000711179", milk.product.webUrl)
+        assertEquals("https://cdn1.interspar.at/cachableservlets/articleImage.dam/at/2020000711179/HB_500px.png", milk.product.imageUrl)
 
-        val tomatoes = flat[1]
-        assertEquals(Cents(398), tomatoes.price) // per kg
-        assertEquals(Quantity(1000.0, BaseUnit.GRAM), tomatoes.product.quantity)
+        // "Mengenvorteil ab 2 Stk. je 3,99": a single Fondue still costs 4,89, so that's the price
+        val fondue = offers[1]
+        assertEquals(Cents(489), fondue.price)
+        assertNull(fondue.regularPrice)
+        assertTrue(!fondue.isPromo)
+        assertEquals("Mengenvorteil ab 2 Stk. je € 3,99", fondue.promoText)
+
+        // weighed, listed as "1 KG" but priced per 100 g (1,99 statt 2,39; 19,90/kg): scaled to per kg
+        val bergkaese = offers[2]
+        assertEquals(Quantity(1000.0, BaseUnit.GRAM), bergkaese.product.quantity)
+        assertEquals(Cents(1990), bergkaese.price)
+        assertEquals(Cents(2390), bergkaese.regularPrice)
+        assertEquals("Aktion", bergkaese.promoText)
+        assertEquals(Cents(1990), bergkaese.unitPrice?.price)
+
+        // weighed and already priced per kg
+        assertEquals(Cents(1955), offers[3].price)
+
+        // "immer billig" is no promotion; 90 g for 1,49
+        val budget = offers[4]
+        assertEquals(Cents(149), budget.price)
+        assertNull(budget.promoText)
+        assertEquals(Cents(1656), budget.unitPrice?.price)
+
+        // no size given
+        assertNull(offers[5].product.quantity)
+        assertEquals(Cents(290), offers[5].price)
+    }
+
+    @Test fun sparSkipsHitsWithoutPriceOrName() {
+        val noPrice = """{"id":"AT1","masterValues":{"productId":"1","name2":"X","geoInformation":[{"market":"8999","geoValues":{}}]}}"""
+        val noName = """{"id":"AT2","masterValues":{"productId":"2","geoInformation":[{"market":"8999","geoValues":{"calculatedPrice":1.0}}]}}"""
+        assertTrue(SparSource.parseSearchResponse("""{"hits":[$noPrice,$noName,42]}""").isEmpty())
+        assertTrue(SparSource.parseSearchResponse("""{"hits":{"hits":[]}}""").isEmpty())
     }
 
     @Test fun lidlNewAndOldShapes() {

@@ -1,5 +1,6 @@
 package at.koerb.sources
 
+import at.koerb.model.BaseUnit
 import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
@@ -17,13 +18,23 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * SPAR / EUROSPAR / INTERSPAR via the FACT-Finder search behind interspar.at.
- * Endpoint and field names taken from Heisse Preise (stores/spar.js, working Feb 2026).
+ * SPAR / EUROSPAR / INTERSPAR via the product search behind the SPAR app and spar.at's "Produktwelt"
+ * (api-scp.spar-ics.com). Verified 17.12.2026 against captured live JSON (see SourcesAndScanTest).
  *
- * BROKEN as of 15.12.2026: the live test got HTTP 400 "Channel 'products_lmos_at' does not exist".
- * The FACT-Finder host still answers, so Spar most likely only renamed the channel.
- * PHASE 1: find the new channel (watch interspar.at's search requests in the browser), then confirm the
- * field names against a live response; the promo field names are guesses (see [parseHit]).
+ * The old FACT-Finder channel (search-spar.spar-ics.com/…/products_lmos_at) died in September 2026.
+ * spar.at's own pages sit behind a Cloudflare browser check; this API host has none, and Körb never tries
+ * to get past such a check.
+ *
+ * Response: `{"hits":[{"id":"AT2020000711179","masterValues":{productId, name1 (brand), name2 (name),
+ * name3 (size, e.g. "400 G"), slug, productImage_assetUrl, geoInformation:[{market, geoValues:{calculatedPrice,
+ * basePrice, stattPrice, comparisonPrice_price/_unit (per kg / l), mengenRabatt, promotionBadgeText,
+ * inAngebot, hasAktionsPrice, isPreisGesenkt, …}}]}}], "totalHits", "paging", "facets"}`.
+ * - `productId` is the same number as the old `product-number`, so the Heisse Preise history still matches.
+ * - Multi-buy deals ("Mengenvorteil ab 2 Stk. je"): `calculatedPrice` only applies from 2 items on; one item
+ *   costs `basePrice`, so that is the price and the deal goes into the promo text.
+ * - Weighed counter products ("1 KG") sometimes carry their price per 100 g; the per-kg comparison price
+ *   tells which, and such prices are scaled to per kg.
+ * - `geoValues.available` is false for every product (online ordering, which Spar doesn't offer), so it is ignored.
  */
 class SparSource(
     private val http: HttpClient,
@@ -35,8 +46,9 @@ class SparSource(
         val body = gate.pass {
             http.get(SEARCH_URL) {
                 parameter("query", query)
-                parameter("q", query)
                 parameter("page", 1)
+                parameter("marketId", MARKET_ID)
+                parameter("showPermutedSearchParams", false)
                 parameter("hitsPerPage", limit)
             }.bodyAsText()
         }
@@ -44,57 +56,82 @@ class SparSource(
     }
 
     companion object {
-        const val SEARCH_URL = "https://search-spar.spar-ics.com/fact-finder/rest/v4/search/products_lmos_at" // channel gone, see above
-        private const val WEB_BASE = "https://www.interspar.at"
+        const val SEARCH_URL = "https://api-scp.spar-ics.com/ecom/pw/v1/search/v1/search"
+
+        /** The price list spar.at's Produktwelt uses when no store is chosen. */
+        const val MARKET_ID = "8999"
+        private const val WEB_BASE = "https://www.spar.at/produktwelt/"
 
         fun parseSearchResponse(body: String): List<Offer> {
             val root = lenientJson.parseToJsonElement(body).obj() ?: return emptyList()
-            // Heisse Preise handles both shapes: {"hits":[...]} and {"hits":{"hits":[...]}}.
-            val hits = root["hits"].arr() ?: root["hits"].obj()?.get("hits").arr() ?: return emptyList()
-            return hits.mapNotNull { parseHit(it) }
+            return root["hits"].arr().orEmpty().mapNotNull(::parseHit)
         }
 
         fun parseHit(hit: JsonElement): Offer? {
             val values: JsonObject = hit.obj()?.get("masterValues").obj() ?: return null
-            val id = values.firstString("product-number", "code") ?: return null
-            val title = values.string("title")
-            val shortDescription = values.firstString("short-description", "name")
-            val name = listOfNotNull(title, shortDescription).joinToString(" ").ifBlank { return null }
+            val id = values.string("productId") ?: hit.obj()?.string("id")?.removePrefix("AT") ?: return null
+            val brand = values.string("name1")?.trim()?.ifBlank { null }
+            val title = values.string("name2")?.trim()?.ifBlank { null }
+            val name = listOfNotNull(brand, title).joinToString(" ").ifBlank { return null }
+            val quantity = values.string("name3")?.let(QuantityParser::parse)
 
-            val isWeighted = values.string("item-type") == "WeightProduct"
-            val pricePerUnit = values.string("price-per-unit") // e.g. "€3.98/KG"
-            val listedPrice = values.double("price")?.let(Cents::ofEuros) ?: values.string("price")?.let(Cents::parseEuros)
-            val price = if (isWeighted) pricePerUnit?.substringBefore('/')?.let(Cents::parseEuros) ?: listedPrice else listedPrice
-            if (price == null || price.value <= 0) return null
+            val markets = values["geoInformation"].arr().orEmpty().mapNotNull { it.obj() }
+            val geo = (markets.firstOrNull { it.string("market") == MARKET_ID } ?: markets.firstOrNull())
+                ?.get("geoValues").obj() ?: return null
 
-            val quantity: Quantity? = when {
-                isWeighted -> QuantityParser.of(1.0, pricePerUnit?.substringAfter('/', "kg") ?: "kg")
-                else -> values.firstString("short-description-3", "short-description-2")
-                    ?.replace(" EINWEG", "")?.replace(" MEHRWEG", "")
-                    ?.let(QuantityParser::parse)
-                    ?: shortDescription?.let(QuantityParser::parse)
+            val calculated = geo.double("calculatedPrice")
+            val factor = per100gFactor(calculated, geo.double("comparisonPrice_price"), quantity)
+            fun euros(key: String) = geo.double(key)?.takeIf { it > 0.0 }?.let { Cents.ofEuros(it * factor) }
+            val current = euros("calculatedPrice")
+            val base = euros("basePrice")
+            val statt = euros("stattPrice")
+            val badge = geo.string("promotionBadgeText")?.trim()?.ifBlank { null }
+
+            val price: Cents
+            val regular: Cents?
+            val promoText: String?
+            if (geo.bool("mengenRabatt") == true && base != null) {
+                // "Mengenvorteil ab 2 Stk. je € 3,99": one item still costs the base price
+                price = base
+                regular = null
+                promoText = listOfNotNull(badge ?: "Mengenvorteil", current?.takeIf { it < base }?.format()).joinToString(" ")
+            } else {
+                price = current ?: base ?: return null
+                regular = (statt ?: base)?.takeIf { it > price }
+                promoText = badge ?: when {
+                    geo.bool("isPreisGesenkt") == true -> "Preis gesenkt"
+                    geo.bool("hasAktionsPrice") == true || geo.bool("inAngebot") == true || regular != null -> "Aktion"
+                    else -> null
+                }
             }
+            if (price.value <= 0) return null
 
-            // UNVERIFIED keys: whichever the live API uses for the struck-through price and promo label.
-            val regular = values.firstDouble("regular-price", "strike-price", "old-price", "original-price")?.let(Cents::ofEuros)
-            val promoText = values.firstString("promotion-text", "promotionText", "badge-text", "sales-message")
-
-            val url = values.string("url")?.let { if (it.startsWith("http")) it else WEB_BASE + it }
             return Offer(
                 product = Product(
                     key = ProductKey(Chain.SPAR, id),
                     name = name,
-                    brand = title,
+                    brand = brand,
                     quantity = quantity,
-                    gtin = values.firstString("ean", "gtin"),
-                    imageUrl = values.firstString("image-url", "imageURL"),
-                    webUrl = url,
+                    gtin = null, // the search doesn't return barcodes
+                    imageUrl = values.string("productImage_assetUrl")?.replace("{size}", "500")?.replace("{ext}", "png"),
+                    webUrl = values.string("slug")?.let { WEB_BASE + it },
                 ),
                 scope = PriceScope.National,
                 price = price,
-                regularPrice = regular?.takeIf { it > price },
+                regularPrice = regular,
                 promoText = promoText,
             )
+        }
+
+        /**
+         * 10 if [calculated] is the price per 100 g / 100 ml of a pack whose per-kg / per-l price is [perKg]
+         * (weighed counter products listed as "1 KG"), otherwise 1.
+         */
+        internal fun per100gFactor(calculated: Double?, perKg: Double?, quantity: Quantity?): Double {
+            if (calculated == null || calculated <= 0.0 || perKg == null || perKg <= 0.0) return 1.0
+            if (quantity == null || quantity.unit == BaseUnit.PIECE) return 1.0
+            val packPrice = perKg * quantity.amount / quantity.unit.basisAmount
+            return if (packPrice / calculated in 9.5..10.5) 10.0 else 1.0
         }
     }
 }
