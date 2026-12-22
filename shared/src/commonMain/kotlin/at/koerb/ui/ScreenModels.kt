@@ -10,6 +10,7 @@ import at.koerb.compare.ProductComparison
 import at.koerb.data.BasketRow
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.sales.SalesReport
 import at.koerb.scan.ScanComparison
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -152,5 +153,61 @@ internal class BasketCompareModel(
     fun close() {
         job?.cancel()
         state = BasketCompareState.None
+    }
+}
+
+/** The sales tab: which brand is shown, choosing brands, and a check the user started. */
+internal class SalesModel(
+    private val scope: CoroutineScope,
+    private val check: suspend (force: Boolean, onProgress: (Int, Int) -> Unit) -> SalesReport,
+) {
+    /** [at.koerb.sales.SaleLine.key] of the only brand to show, or null for all. */
+    var filter by mutableStateOf<String?>(null)
+    var choosing by mutableStateOf(false)
+        private set
+
+    /** Brands done and brands to do, while a check runs. */
+    var progress by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    var listState by mutableStateOf(LazyListState())
+        private set
+
+    fun show(lineKey: String?) {
+        filter = lineKey
+        listState = LazyListState() // from the top
+    }
+
+    fun choose() {
+        choosing = true
+        message = null
+    }
+
+    /** Closes the choice and looks through the brands that were added. */
+    fun chosen() {
+        choosing = false
+        start(force = false)
+    }
+
+    /** "Jetzt prüfen" */
+    fun checkNow() = start(force = true)
+
+    private fun start(force: Boolean) {
+        if (progress != null) return
+        progress = 0 to 0
+        message = null
+        scope.launch {
+            try {
+                val report = check(force) { done, total -> progress = done to total }
+                if (force && report.checked == 0 && report.failed.isEmpty()) message = "Gerade erst geprüft. In ein paar Minuten geht es wieder."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Fehler: ${e.message ?: "unbekannt"}"
+            } finally {
+                progress = null
+            }
+        }
     }
 }

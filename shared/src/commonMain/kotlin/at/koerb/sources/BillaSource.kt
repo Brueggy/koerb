@@ -30,26 +30,34 @@ class BillaSource(
 ) : ChainSource {
     override val chain = Chain.BILLA
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> =
+        parseProductsResponse(load(query, region, 0, limit), region.scopeFor(chain))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, region, page, PAGE_SIZE)
+        return SearchPage.of(parseProductsResponse(body, region.scopeFor(chain)), intIn(body, "total"), page, PAGE_SIZE)
+    }
+
+    private suspend fun load(query: String, region: RegionContext, page: Int, size: Int): String {
         val scope = region.scopeFor(chain)
-        val body = gate.pass {
+        return gate.pass {
             http.get(SEARCH_URL) {
                 url { appendPathSegments(query.trim()) }
-                parameter("page", 0)
-                parameter("pageSize", limit)
+                parameter("page", page)
+                parameter("pageSize", size)
                 // no search statistics or personalisation for Körb's requests
                 parameter("enableStatistics", false)
                 parameter("enablePersonalization", false)
                 if (scope is PriceScope.Store) parameter("storeId", scope.storeId)
             }.bodyAsText()
         }
-        return parseProductsResponse(body, scope)
     }
 
     companion object {
         const val API_BASE = "https://shop.billa.at/api/product-discovery"
         /** The search term is appended as a path segment. */
         const val SEARCH_URL = "$API_BASE/products/search"
+        private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://shop.billa.at/produkte/"
 
         fun parseProductsResponse(body: String, scope: PriceScope): List<Offer> =

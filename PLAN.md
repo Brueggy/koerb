@@ -69,10 +69,18 @@ Assumptions I made. Change them if they're wrong:
 
 **Round 2 (22.12.2026, not released, not yet tried on a phone):**
 - **Price alarm** per product, with what else to report (every change, only drops, nothing). `AlertInput` checks the input.
-- **Quantities** (1–99, database version 3: `basket_items.count`). `MultiBuy.total` is exact: 1+1 and "2 um € 3" only cover full sets, "ab 2 Stk je" covers every piece. The basket comparison ranks by what the wanted quantities cost, and mentions when more pieces would be cheaper. Until 0.3.1 it ranked by the deal's price per item even for a single piece. Changing a quantity re-uses the comparison without asking the shops.
+- **Quantities** (1–99, database version 3, never released on its own: `basket_items.count`). `MultiBuy.total` is exact: 1+1 and "2 um € 3" only cover full sets, "ab 2 Stk je" covers every piece. The basket comparison ranks by what the wanted quantities cost, and mentions when more pieces would be cheaper. Until 0.3.1 it ranked by the deal's price per item even for a single piece. Changing a quantity re-uses the comparison without asking the shops.
 - **Undo** after removing, with quantity and alarm.
 - **Pictures** (Coil, `createImageClient`: two at a time per server, an hour's pause after a refusal) and **"Zum Shop"** links. The links are built from the shops' own data but haven't been opened on a phone; MPREIS has none.
 - Checked without a phone: the screens were drawn on the Mac (Compose desktop, made-up shop answers) in light, dark, and narrow with 130 % text, and a version 2 database was upgraded with everything kept.
+
+**Sales of followed brands, tab "Aktionen" (22.12.2026, not released, not yet tried on a phone):**
+- The user follows brands per chain (`SaleLine`): suggested own brands, or any typed name. The suggestions come from web searches, saved answers and general knowledge, not from the shops, and aren't complete.
+- `SalesChecker` runs once a day after the price check (`SalesWork`), when brands were added, or on "Jetzt prüfen" (not within 10 minutes). It searches for the brand page by page (`ChainSource.searchPage`), keeps the brand's products, and stops at the first page without any, after 8 pages at the latest. If the brand has more, the screen says so. A second spelling is tried only when the first finds nothing.
+- On sale = reduced, multi-buy deal or promotion text; everything at Lidl, whose site lists only weekly offers. Stored in `sale_lines` and `sale_offers` (database version 4). New sales are reported in one notification of their own channel, never on the first check.
+- A refused or failed check keeps the last known sales and shows the reason.
+- **To check on the phone:** what the shops' searches return for "SPAR Natur pur", "Ja Natürlich" and so on, how many pages that takes, and dm's page parameter `currentPage` (taken from its answer, never sent before).
+- **Open:** all sales of a whole shop. No list of them is known for any chain; finding one needs a look at the shops' own offer pages, so a few live requests and the user's OK.
 
 **Ideas for later:** round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
 

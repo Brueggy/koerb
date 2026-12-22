@@ -8,6 +8,8 @@ import at.koerb.data.KoerbDao
 import at.koerb.data.KoerbRepository
 import at.koerb.data.PriceObservationEntity
 import at.koerb.data.ProductEntity
+import at.koerb.data.SaleLineEntity
+import at.koerb.data.SaleOfferEntity
 import at.koerb.data.SettingEntity
 import at.koerb.history.ArchiveItem
 import at.koerb.history.ArchiveMatcher
@@ -376,6 +378,30 @@ internal class FakeDao : KoerbDao {
         prices.forEach { imported[it.productKey to it.epochDay] = it }; changed()
     }
     override suspend fun upsertHistoryImport(entry: HistoryImportEntity) { imports[entry.productKey] = entry; changed() }
+    private val saleLines = linkedMapOf<String, SaleLineEntity>()
+    private val saleOffers = linkedMapOf<Pair<String, String>, SaleOfferEntity>()
+    override suspend fun insertSaleLine(line: SaleLineEntity) { if (line.lineKey !in saleLines) saleLines[line.lineKey] = line; changed() }
+    override suspend fun saleLines() = saleLines.values.toList()
+    override fun observeSaleLines() = watch { saleLines.values.toList() }
+    override suspend fun saleOffers(lineKey: String) = saleOffers.values.filter { it.lineKey == lineKey }
+    override fun observeSaleOffers() = watch { saleOffers.values.toList() }
+    override suspend fun deleteSaleLine(lineKey: String) { saleLines.remove(lineKey); changed() }
+    override suspend fun deleteSaleOffers(lineKey: String) { saleOffers.keys.removeAll { it.first == lineKey }; changed() }
+    override suspend fun insertSaleOffers(offers: List<SaleOfferEntity>) { offers.forEach { saleOffers[it.lineKey to it.productKey] = it }; changed() }
+    override suspend fun setSaleLineChecked(lineKey: String, at: Long, products: Int, complete: Boolean): Int {
+        val line = saleLines[lineKey] ?: return 0
+        saleLines[lineKey] = line.copy(
+            firstCheckedAtEpochMs = line.firstCheckedAtEpochMs ?: at, lastCheckedAtEpochMs = at, products = products, complete = complete, lastError = null,
+        )
+        changed(); return 1
+    }
+    override suspend fun setSaleLineError(lineKey: String, error: String?) {
+        saleLines[lineKey]?.let { saleLines[lineKey] = it.copy(lastError = error) }; changed()
+    }
+    override suspend fun forgetSaleChecks(chain: String) {
+        saleLines.values.filter { it.chain == chain }.forEach { saleLines[it.lineKey] = SaleLineEntity(it.lineKey, it.chain, it.name, it.followedAtEpochMs) }; changed()
+    }
+    override suspend fun deleteSaleOffersOf(chain: String) { saleOffers.values.removeAll { it.chain == chain }; changed() }
     override suspend fun setting(name: String) = settings[name]
     override fun observeSetting(name: String) = watch { settings[name] }
     override suspend fun putSetting(setting: SettingEntity) { settings[setting.name] = setting.value; changed() }

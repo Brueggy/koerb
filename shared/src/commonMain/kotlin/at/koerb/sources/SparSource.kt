@@ -42,17 +42,21 @@ class SparSource(
 ) : ChainSource {
     override val chain = Chain.SPAR
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.get(SEARCH_URL) {
-                parameter("query", query)
-                parameter("page", 1)
-                parameter("marketId", MARKET_ID)
-                parameter("showPermutedSearchParams", false)
-                parameter("hitsPerPage", limit)
-            }.bodyAsText()
-        }
-        return parseSearchResponse(body)
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> = parseSearchResponse(load(query, 0, limit))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, page, PAGE_SIZE)
+        return SearchPage.of(parseSearchResponse(body), intIn(body, "totalHits"), page, PAGE_SIZE)
+    }
+
+    private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
+        http.get(SEARCH_URL) {
+            parameter("query", query)
+            parameter("page", page + 1) // Spar counts from 1
+            parameter("marketId", MARKET_ID)
+            parameter("showPermutedSearchParams", false)
+            parameter("hitsPerPage", size)
+        }.bodyAsText()
     }
 
     companion object {
@@ -60,6 +64,7 @@ class SparSource(
 
         /** The price list spar.at's Produktwelt uses when no store is chosen. */
         const val MARKET_ID = "8999"
+        private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://www.spar.at/produktwelt/"
 
         fun parseSearchResponse(body: String): List<Offer> {

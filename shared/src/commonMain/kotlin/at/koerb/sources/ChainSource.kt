@@ -15,6 +15,13 @@ interface ChainSource {
     suspend fun search(query: String, region: RegionContext, limit: Int = 30): List<Offer>
 
     /**
+     * Page [page] (from 0) of the search hits in the shop's order, for going through all products of a brand.
+     * Default: the first hits only.
+     */
+    suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage =
+        SearchPage(if (page == 0) search(query, region, limit = 50) else emptyList(), hasMore = false)
+
+    /**
      * Current offers for products that are already known (the basket).
      * Default: search by the product's name and pick the hit with the same id. Override when a chain
      * has a direct lookup by id. Once the shop refuses a request, the remaining products aren't asked for.
@@ -30,6 +37,14 @@ interface ChainSource {
                 RefreshResult.Failed(shopErrorText(e), shopPause(e)).also { if (it.pause != null) refused = it }
             })
         }
+    }
+}
+
+data class SearchPage(val offers: List<Offer>, val hasMore: Boolean) {
+    companion object {
+        /** [total]: number of hits on all pages; when the shop doesn't say, there may be more until a page is empty. */
+        fun of(offers: List<Offer>, total: Int?, page: Int, size: Int) =
+            SearchPage(offers, hasMore = if (total != null) (page + 1) * size < total else offers.isNotEmpty())
     }
 }
 

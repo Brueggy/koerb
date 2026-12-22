@@ -11,6 +11,7 @@ import at.koerb.model.Offer
 import at.koerb.model.RegionContext
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.BasketRefresher
+import at.koerb.sales.SalesChecker
 import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
 import at.koerb.sources.BillaSource
@@ -26,6 +27,7 @@ import at.koerb.sources.createHttpClient
 import at.koerb.sources.createImageClient
 import at.koerb.sources.shopErrorText
 import at.koerb.ui.BasketCompareModel
+import at.koerb.ui.SalesModel
 import at.koerb.ui.SearchModel
 import io.ktor.client.HttpClient
 import androidx.compose.runtime.Composable
@@ -35,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 
@@ -64,6 +67,7 @@ class AppContainer(
     val scanCompare = ScanCompareService(search, OpenFoodFactsClient(http))
     val compare = PriceCompareService(search)
     val refresher = BasketRefresher(repository, sources, PriceChangeDetector(), clock)
+    val salesChecker = SalesChecker(repository, sources, clock)
     val historyImporter = HistoryImporter(repository, http)
 
     /** For work the user started on a screen: goes on when the screen goes away. */
@@ -71,6 +75,10 @@ class AppContainer(
     internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, scanCompare::compare) }
     internal val basketCompareModel by lazy {
         BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }, compare::compareBasket)
+    }
+
+    internal val salesModel by lazy {
+        SalesModel(uiScope) { force, onProgress -> withContext(Dispatchers.Default) { salesChecker.check(force, onProgress) } }
     }
 
     /** After a change of Bundesland or store: prices already on screen belong to the old one. */

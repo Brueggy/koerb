@@ -25,22 +25,27 @@ class PennySource(
 ) : ChainSource {
     override val chain = Chain.PENNY
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.get(SEARCH_URL) {
-                url { appendPathSegments(query.trim()) }
-                parameter("page", 0)
-                parameter("pageSize", limit)
-                parameter("enableStatistics", false)
-                parameter("enablePersonalization", false)
-            }.bodyAsText()
-        }
-        return parseProductsResponse(body)
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> = parseProductsResponse(load(query, 0, limit))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, page, PAGE_SIZE)
+        return SearchPage.of(parseProductsResponse(body), intIn(body, "total"), page, PAGE_SIZE)
+    }
+
+    private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
+        http.get(SEARCH_URL) {
+            url { appendPathSegments(query.trim()) }
+            parameter("page", page)
+            parameter("pageSize", size)
+            parameter("enableStatistics", false)
+            parameter("enablePersonalization", false)
+        }.bodyAsText()
     }
 
     companion object {
         /** The search term is appended as a path segment. */
         const val SEARCH_URL = "https://www.penny.at/api/product-discovery/products/search"
+        private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://www.penny.at/produkte/"
 
         fun parseProductsResponse(body: String): List<Offer> =

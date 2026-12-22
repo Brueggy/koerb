@@ -15,6 +15,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
 - **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day. With products from several shops, chips filter the basket by shop, including its total and price history. Each product has a quantity, and removing one can be undone.
 - **Price alarm:** "tell me when it costs at most € 1,49", per product, counting multi-buy deals by their price per item.
+- **Sales of a brand:** the tab "Aktionen" follows a shop's own lines (BILLA Bio, Ja! Natürlich, SPAR Natur*pur, S-BUDGET, Zurück zum Ursprung, …) or any other brand you type in. Once a day Körb goes through the brand's products, lists everything on sale with the biggest reduction first, and tells you what is new.
 - **Pictures and shop links:** product pictures from the shops, and "Zum Shop" opens the product's page.
 - **Notifications** when a price drops, rises, reaches your price alarm, or hits a new low ("Tiefstpreis seit einem Jahr"). If a shop doesn't answer the daily check, Korb says which prices may be old.
 - **Price history:** the change against last week / month / year and the lowest price in each period, for every item **and for the whole basket**.
@@ -51,7 +52,7 @@ Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime,
 ## Notes
 
 - Private, non-commercial project. Not affiliated with any of the supermarket chains; their names are used only to say whose prices are shown.
-- The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket. Answers to a search are reused for 10 minutes, and a shop that refuses a request is left alone for at least 5 minutes. Pictures are loaded only for products on screen, at most two at a time per server, and then kept on the phone.
+- The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket. Answers to a search are reused for 10 minutes, and a shop that refuses a request is left alone for at least 5 minutes. Followed brands are gone through once a day, never beyond 8 result pages per search, and at most 5 brands per chain can be followed. Pictures are loaded only for products on screen, at most two at a time per server, and then kept on the phone.
 - The endpoint research builds on the open-source project [Heisse Preise](https://github.com/badlogic/heissepreise).
 
 ## License

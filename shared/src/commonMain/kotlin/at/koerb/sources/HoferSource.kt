@@ -40,18 +40,24 @@ class HoferSource(
 ) : ChainSource {
     override val chain = Chain.HOFER
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.get(SEARCH_URL) {
-                parameter("currency", "EUR")
-                parameter("serviceType", "walk-in")
-                parameter("q", query.trim())
-                parameter("limit", pageSize(limit))
-                parameter("offset", 0)
-                parameter("sort", "relevance")
-            }.bodyAsText()
-        }
-        return parseSearchResponse(body, clock.todayIn(ZONE))
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> =
+        parseSearchResponse(load(query, 0, pageSize(limit)), clock.todayIn(ZONE))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val size = PAGE_SIZES.last()
+        val body = load(query, page * size, size)
+        return SearchPage.of(parseSearchResponse(body, clock.todayIn(ZONE)), intIn(body, "meta", "pagination", "totalCount"), page, size)
+    }
+
+    private suspend fun load(query: String, offset: Int, size: Int): String = gate.pass {
+        http.get(SEARCH_URL) {
+            parameter("currency", "EUR")
+            parameter("serviceType", "walk-in")
+            parameter("q", query.trim())
+            parameter("limit", size)
+            parameter("offset", offset)
+            parameter("sort", "relevance")
+        }.bodyAsText()
     }
 
     companion object {

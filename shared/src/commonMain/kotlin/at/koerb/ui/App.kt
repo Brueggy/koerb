@@ -78,6 +78,7 @@ import kotlin.time.Instant
 private enum class Tab(val label: String, val icon: String) {
     SEARCH("Suche", "🔍"),
     BASKET("Korb", "🧺"),
+    SALES("Aktionen", "🏷️"),
     SETTINGS("Einstellungen", "⚙️"),
 }
 
@@ -112,7 +113,7 @@ fun App(container: AppContainer, platform: PlatformActions) {
                             selected = tab == t,
                             onClick = { tab = t },
                             icon = { Text(t.icon) },
-                            label = { Text(t.label) },
+                            label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -122,6 +123,7 @@ fun App(container: AppContainer, platform: PlatformActions) {
                 when (tab) {
                     Tab.SEARCH -> SearchScreen(container, platform, remove)
                     Tab.BASKET -> BasketScreen(container, platform, remove)
+                    Tab.SALES -> SalesScreen(container, platform, remove)
                     Tab.SETTINGS -> SettingsScreen(container, platform)
                 }
             }
@@ -269,7 +271,7 @@ internal fun OfferCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             ProductImage(offer.product.imageUrl)
             Column(Modifier.weight(1f)) {
-                Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(
                     listOfNotNull(offer.product.key.chain.displayName, offer.product.quantity?.label(), offer.scope.label(), note).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,

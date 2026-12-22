@@ -18,7 +18,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 
 ## Layout
 
-- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `scan/`, `ui/` (Compose Multiplatform).
+- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `sales/` (followed brands), `scan/`, `ui/` (Compose Multiplatform).
 - `androidApp/` (`at.koerb.android`): Activity, the 07:15 alarm → WorkManager → notification, and the barcode scanner (Google code scanner).
 - Stack: AGP 9 with the `com.android.kotlin.multiplatform.library` plugin (`kotlin { android { } }`, not `androidTarget`). The app module uses AGP's built-in Kotlin, so don't add `kotlin-android`.
 

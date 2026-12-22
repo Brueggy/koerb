@@ -73,6 +73,7 @@ class PriceRefreshWorker(context: Context, params: WorkerParameters) : Coroutine
         NotificationComposer.compose(report.events)?.let { Notifications.showPriceChanges(applicationContext, it) }
         DailyAlarm.schedule(applicationContext)
         HistoryWork.enqueueIfDue(applicationContext)
+        SalesWork.enqueueIfDue(applicationContext)
         return if (report.shouldRetry && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
     }
 

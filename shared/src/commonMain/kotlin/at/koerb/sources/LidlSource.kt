@@ -44,23 +44,29 @@ class LidlSource(
 ) : ChainSource {
     override val chain = Chain.LIDL
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.get(SEARCH_URL) {
-                accept(ContentType.Any)
-                parameter("q", query.trim())
-                parameter("assortment", "AT")
-                parameter("locale", "de_AT")
-                parameter("version", "v2.0.0")
-                parameter("fetchsize", limit)
-                parameter("offset", 0)
-            }.bodyAsText()
-        }
-        return parseSearchResponse(body, clock.now())
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> =
+        parseSearchResponse(load(query, 0, limit), clock.now())
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, page * PAGE_SIZE, PAGE_SIZE)
+        return SearchPage.of(parseSearchResponse(body, clock.now()), intIn(body, "numFound"), page, PAGE_SIZE)
+    }
+
+    private suspend fun load(query: String, offset: Int, size: Int): String = gate.pass {
+        http.get(SEARCH_URL) {
+            accept(ContentType.Any)
+            parameter("q", query.trim())
+            parameter("assortment", "AT")
+            parameter("locale", "de_AT")
+            parameter("version", "v2.0.0")
+            parameter("fetchsize", size)
+            parameter("offset", offset)
+        }.bodyAsText()
     }
 
     companion object {
         const val SEARCH_URL = "https://www.lidl.at/q/api/search"
+        private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://www.lidl.at"
 
         fun parseSearchResponse(body: String, now: Instant = Clock.System.now()): List<Offer> {

@@ -98,6 +98,9 @@ internal fun JsonObject.bool(vararg path: String): Boolean? = (at(*path) as? Jso
 internal fun JsonObject.firstString(vararg keys: String): String? = keys.firstNotNullOfOrNull { string(it) }
 internal fun JsonObject.firstDouble(vararg keys: String): Double? = keys.firstNotNullOfOrNull { double(it) }
 
+/** A number in a shop's answer, such as how many hits there are on all pages. */
+internal fun intIn(body: String, vararg path: String): Int? = lenientJson.parseToJsonElement(body).obj()?.double(*path)?.toInt()
+
 /** How long to leave a shop alone after [e]: only when it refused the request; its own Retry-After counts, up to an hour. */
 internal fun shopPause(e: Throwable): Duration? {
     val response = (e as? ResponseException)?.response ?: return null

@@ -35,20 +35,27 @@ class DmSource(
 ) : ChainSource {
     override val chain = Chain.DM
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.get(SEARCH_URL) {
-                parameter("query", query.trim())
-                parameter("pageSize", limit)
-                parameter("searchType", "product")
-                parameter("type", "search")
-            }.bodyAsText()
-        }
-        return parseSearchResponse(body)
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> = parseSearchResponse(load(query, 0, limit))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, page, PAGE_SIZE)
+        return SearchPage.of(parseSearchResponse(body), intIn(body, "count"), page, PAGE_SIZE)
+    }
+
+    private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
+        http.get(SEARCH_URL) {
+            parameter("query", query.trim())
+            parameter("pageSize", size)
+            // the name the answer uses for it; not verified live. If dm ignored it, the same products would come again.
+            if (page > 0) parameter("currentPage", page)
+            parameter("searchType", "product")
+            parameter("type", "search")
+        }.bodyAsText()
     }
 
     companion object {
         const val SEARCH_URL = "https://product-search.services.dmtech.com/at/search/crawl"
+        private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://www.dm.at"
 
         /** The longest run of leading words that reads as a size: "500 ml EINWEG mit Pfand" -> 500 ml. */

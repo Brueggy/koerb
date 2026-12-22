@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import at.koerb.PlatformActions
 import at.koerb.android.refresh.HistoryWork
 import at.koerb.android.refresh.RefreshWork
+import at.koerb.android.refresh.SalesWork
 import at.koerb.refresh.RefreshPolicy
 import at.koerb.ui.App
 import kotlinx.coroutines.launch
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
                 RefreshWork.enqueueNow(this@MainActivity)
             }
             HistoryWork.enqueueIfDue(this@MainActivity)
+            SalesWork.enqueueIfDue(this@MainActivity)
         }
     }
 }

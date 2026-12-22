@@ -87,6 +87,43 @@ data class HistoryImportEntity(
     val checkedAtEpochMs: Long,
 )
 
+/** A brand whose sales the user follows, with the state of its last check. */
+@Entity(tableName = "sale_lines")
+data class SaleLineEntity(
+    /** [at.koerb.sales.SaleLine.key]. */
+    @PrimaryKey val lineKey: String,
+    val chain: String,
+    val name: String,
+    val followedAtEpochMs: Long,
+    val firstCheckedAtEpochMs: Long? = null,
+    val lastCheckedAtEpochMs: Long? = null,
+    val products: Int = 0,
+    val complete: Boolean = true,
+    val lastError: String? = null,
+)
+
+/** What the last check of a followed brand found on sale. */
+@Entity(tableName = "sale_offers", primaryKeys = ["lineKey", "productKey"])
+data class SaleOfferEntity(
+    val lineKey: String,
+    val productKey: String,
+    val chain: String,
+    val chainProductId: String,
+    val name: String,
+    val brand: String?,
+    val quantityAmount: Double?,
+    val quantityUnit: String?,
+    val gtin: String?,
+    val imageUrl: String?,
+    val webUrl: String?,
+    val scope: String,
+    val priceCents: Long,
+    val regularPriceCents: Long?,
+    val promoText: String?,
+    val available: Boolean,
+    val firstSeenAtEpochMs: Long,
+)
+
 @Entity(tableName = "settings")
 data class SettingEntity(
     @PrimaryKey val name: String,
@@ -225,6 +262,71 @@ interface KoerbDao {
         upsertHistoryImport(entry)
     }
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSaleLine(line: SaleLineEntity)
+
+    @Query("SELECT * FROM sale_lines ORDER BY followedAtEpochMs, lineKey")
+    suspend fun saleLines(): List<SaleLineEntity>
+
+    @Query("SELECT * FROM sale_lines ORDER BY followedAtEpochMs, lineKey")
+    fun observeSaleLines(): Flow<List<SaleLineEntity>>
+
+    @Query("SELECT * FROM sale_offers WHERE lineKey = :lineKey")
+    suspend fun saleOffers(lineKey: String): List<SaleOfferEntity>
+
+    @Query("SELECT * FROM sale_offers")
+    fun observeSaleOffers(): Flow<List<SaleOfferEntity>>
+
+    @Query("DELETE FROM sale_lines WHERE lineKey = :lineKey")
+    suspend fun deleteSaleLine(lineKey: String)
+
+    @Query("DELETE FROM sale_offers WHERE lineKey = :lineKey")
+    suspend fun deleteSaleOffers(lineKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSaleOffers(offers: List<SaleOfferEntity>)
+
+    /** Returns 0 if the brand isn't followed any more. */
+    @Query(
+        """
+        UPDATE sale_lines SET firstCheckedAtEpochMs = COALESCE(firstCheckedAtEpochMs, :at), lastCheckedAtEpochMs = :at,
+               products = :products, complete = :complete, lastError = NULL
+        WHERE lineKey = :lineKey
+        """,
+    )
+    suspend fun setSaleLineChecked(lineKey: String, at: Long, products: Int, complete: Boolean): Int
+
+    @Query("UPDATE sale_lines SET lastError = :error WHERE lineKey = :lineKey")
+    suspend fun setSaleLineError(lineKey: String, error: String?)
+
+    @Query("UPDATE sale_lines SET firstCheckedAtEpochMs = NULL, lastCheckedAtEpochMs = NULL, products = 0, complete = 1, lastError = NULL WHERE chain = :chain")
+    suspend fun forgetSaleChecks(chain: String)
+
+    @Query("DELETE FROM sale_offers WHERE chain = :chain")
+    suspend fun deleteSaleOffersOf(chain: String)
+
+    /** Stores a check in one transaction; false if the brand was unfollowed while it ran. */
+    @Transaction
+    suspend fun replaceSales(lineKey: String, at: Long, products: Int, complete: Boolean, offers: List<SaleOfferEntity>): Boolean {
+        if (setSaleLineChecked(lineKey, at, products, complete) == 0) return false
+        deleteSaleOffers(lineKey)
+        if (offers.isNotEmpty()) insertSaleOffers(offers)
+        return true
+    }
+
+    @Transaction
+    suspend fun unfollowSaleLine(lineKey: String) {
+        deleteSaleLine(lineKey)
+        deleteSaleOffers(lineKey)
+    }
+
+    /** Prices from another store don't count any more: the chain's brands start over. */
+    @Transaction
+    suspend fun forgetSales(chain: String) {
+        forgetSaleChecks(chain)
+        deleteSaleOffersOf(chain)
+    }
+
     @Query("SELECT value FROM settings WHERE name = :name")
     suspend fun setting(name: String): String?
 
@@ -241,12 +343,13 @@ interface KoerbDao {
 @Database(
     entities = [
         ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class,
-        ImportedPriceEntity::class, HistoryImportEntity::class,
+        ImportedPriceEntity::class, HistoryImportEntity::class, SaleLineEntity::class, SaleOfferEntity::class,
     ],
-    version = 3,
+    version = 4,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // imported_prices, history_imports
         AutoMigration(from = 2, to = 3), // basket_items.count
+        AutoMigration(from = 3, to = 4), // sale_lines, sale_offers
     ],
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)

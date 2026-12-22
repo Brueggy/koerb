@@ -48,6 +48,10 @@ class CachedSource(
         offers
     }
 
+    /** Not kept in memory: a brand is gone through once a day, and its pages would push out the searches. */
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage =
+        mutex.withLock { askShop { inner.searchPage(query, region, page) } }
+
     override suspend fun refresh(products: List<Product>, region: RegionContext): Map<ProductKey, RefreshResult> = mutex.withLock {
         val results = askShop { inner.refresh(products, region) }
         results.values.filterIsInstance<RefreshResult.Failed>().firstOrNull { it.pause != null }?.let { startPause(it.pause!!, it.reason) }

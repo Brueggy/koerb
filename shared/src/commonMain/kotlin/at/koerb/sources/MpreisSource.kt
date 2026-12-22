@@ -48,12 +48,20 @@ class MpreisSource(
 ) : ChainSource {
     override val chain = Chain.MPREIS
 
-    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
-        val body = gate.pass {
-            http.post(SEARCH_URL) {
-                setBody(TextContent(searchBody(query, limit), ContentType.Application.Json))
-            }.bodyAsText()
-        }
+    override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> = priced(load(query, 0, limit))
+
+    override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
+        val body = load(query, page, PRICE_BATCH)
+        return SearchPage.of(priced(body), found(body), page, PRICE_BATCH)
+    }
+
+    private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
+        http.post(SEARCH_URL) {
+            setBody(TextContent(searchBody(query, size, page), ContentType.Application.Json))
+        }.bodyAsText()
+    }
+
+    private suspend fun priced(body: String): List<Offer> {
         val hits = parseSearchResponse(body)
         if (hits.isEmpty()) return emptyList()
         val prices = fetchPrices(hits.map { it.id })
@@ -116,7 +124,7 @@ class MpreisSource(
         private const val MAX_PER_PAGE = 250
 
         /** The Typesense request mpreis.at sends, without its per-store join and facets. */
-        fun searchBody(query: String, limit: Int): String = buildJsonObject {
+        fun searchBody(query: String, limit: Int, page: Int = 0): String = buildJsonObject {
             put("searches", buildJsonArray {
                 add(buildJsonObject {
                     put("collection", "products")
@@ -136,11 +144,14 @@ class MpreisSource(
                             "mixins.productCustomAttributes.packagingUnit,mixins.productCustomAttributes.weightDependent," +
                             "mixins.markantAttributes.data.measurement.netContentStatement",
                     )
-                    put("page", 1)
+                    put("page", page + 1) // Typesense counts from 1
                     put("per_page", limit.coerceIn(1, MAX_PER_PAGE))
                 })
             })
         }.toString()
+
+        private fun found(body: String): Int? =
+            lenientJson.parseToJsonElement(body).obj()?.get("results").arr()?.firstOrNull()?.obj()?.double("found")?.toInt()
 
         fun parseSearchResponse(body: String): List<MpreisHit> {
             val root = lenientJson.parseToJsonElement(body).obj() ?: return emptyList()

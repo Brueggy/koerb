@@ -26,6 +26,9 @@ import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
+import at.koerb.sales.FollowedLine
+import at.koerb.sales.SaleLine
+import at.koerb.sales.SaleOffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -129,6 +132,7 @@ class KoerbRepository(
     suspend fun storeId(chain: Chain): String? = dao.setting(storeKey(chain))
 
     suspend fun setStoreId(chain: Chain, storeId: String?) {
+        if (storeId(chain).orEmpty() != storeId.orEmpty().trim()) dao.forgetSales(chain.name)
         if (storeId.isNullOrBlank()) dao.deleteSetting(storeKey(chain)) else dao.putSetting(SettingEntity(storeKey(chain), storeId.trim()))
     }
 
@@ -329,6 +333,37 @@ class KoerbRepository(
 
     suspend fun setMissCount(productKey: String, missCount: Int) = dao.setBasketMissCount(productKey, missCount)
 
+    // --- sales of followed brands ---
+
+    suspend fun followLine(line: SaleLine) =
+        dao.insertSaleLine(SaleLineEntity(line.key, line.chain.name, line.name, clock.now().toEpochMilliseconds()))
+
+    suspend fun unfollowLine(line: SaleLine) = dao.unfollowSaleLine(line.key)
+
+    /** Without the sales themselves. */
+    suspend fun followedLines(): List<FollowedLine> = dao.saleLines().map { it.toFollowedLine(emptyList()) }
+
+    fun observeFollowedLines(): Flow<List<FollowedLine>> = combine(dao.observeSaleLines(), dao.observeSaleOffers()) { lines, offers ->
+        val byLine = offers.groupBy { it.lineKey }
+        lines.map { it.toFollowedLine(byLine[it.lineKey].orEmpty()) }
+    }
+
+    /**
+     * Stores what a check of [line] found and returns the sales that weren't there at the check before (none on the
+     * first check, when everything would be new).
+     */
+    suspend fun storeSales(line: SaleLine, sales: List<Offer>, products: Int, complete: Boolean): List<Offer> {
+        val now = clock.now().toEpochMilliseconds()
+        val checkedBefore = dao.saleLines().any { it.lineKey == line.key && it.firstCheckedAtEpochMs != null }
+        // an announced offer counts as new again on the day it starts
+        val before = dao.saleOffers(line.key).associateBy { it.productKey to it.available }
+        fun known(offer: Offer) = before[offer.product.key.asString() to offer.available]
+        val stored = dao.replaceSales(line.key, now, products, complete, sales.map { it.toSaleEntity(line, known(it)?.firstSeenAtEpochMs ?: now) })
+        return if (stored && checkedBefore) sales.filter { it.available && known(it) == null } else emptyList()
+    }
+
+    suspend fun setSalesError(line: SaleLine, error: String) = dao.setSaleLineError(line.key, error)
+
     // --- observations ---
 
     /** Stores the product and, if anything changed since the newest observation, a new history row. */
@@ -414,12 +449,51 @@ fun ProductEntity.toProduct() = Product(
     key = ProductKey(Chain.valueOf(chain), chainProductId),
     name = name,
     brand = brand,
-    quantity = run {
-        val amount = quantityAmount ?: return@run null
-        val unit = quantityUnit?.let { u -> BaseUnit.entries.firstOrNull { it.name == u } } ?: return@run null
-        Quantity(amount, unit)
-    },
+    quantity = quantityOf(quantityAmount, quantityUnit),
     gtin = gtin,
     imageUrl = imageUrl,
     webUrl = webUrl,
+)
+
+private fun quantityOf(amount: Double?, unit: String?): Quantity? {
+    val baseUnit = BaseUnit.entries.firstOrNull { it.name == unit } ?: return null
+    return amount?.let { Quantity(it, baseUnit) }
+}
+
+private fun Offer.toSaleEntity(line: SaleLine, firstSeenAt: Long) = SaleOfferEntity(
+    lineKey = line.key,
+    productKey = product.key.asString(),
+    chain = product.key.chain.name,
+    chainProductId = product.key.chainProductId,
+    name = product.name,
+    brand = product.brand,
+    quantityAmount = product.quantity?.amount,
+    quantityUnit = product.quantity?.unit?.name,
+    gtin = product.gtin,
+    imageUrl = product.imageUrl,
+    webUrl = product.webUrl,
+    scope = scope.asString(),
+    priceCents = price.value,
+    regularPriceCents = regularPrice?.value,
+    promoText = promoText,
+    available = available,
+    firstSeenAtEpochMs = firstSeenAt,
+)
+
+private fun SaleOfferEntity.toSaleOffer() = SaleOffer(
+    Offer(
+        Product(ProductKey(Chain.valueOf(chain), chainProductId), name, brand, quantityOf(quantityAmount, quantityUnit), gtin, imageUrl, webUrl),
+        PriceScope.parse(scope), Cents(priceCents), regularPriceCents?.let(::Cents), promoText, available,
+    ),
+    Instant.fromEpochMilliseconds(firstSeenAtEpochMs),
+)
+
+private fun SaleLineEntity.toFollowedLine(offers: List<SaleOfferEntity>) = FollowedLine(
+    line = SaleLine(Chain.valueOf(chain), name),
+    firstCheckedAt = firstCheckedAtEpochMs?.let(Instant::fromEpochMilliseconds),
+    lastCheckedAt = lastCheckedAtEpochMs?.let(Instant::fromEpochMilliseconds),
+    products = products,
+    complete = complete,
+    error = lastError,
+    sales = offers.map { it.toSaleOffer() },
 )

@@ -18,9 +18,11 @@ import at.koerb.alerts.NotificationContent
 
 object Notifications {
     private const val CHANNEL_PRICES = "price_changes"
+    private const val CHANNEL_SALES = "sales"
     private const val CHANNEL_REFRESH = "refresh"
     private const val ID_PRICES = 1
     private const val ID_REFRESH = 2
+    private const val ID_SALES = 3
     private const val MAX_LINES = 6
 
     fun createChannels(context: Context) {
@@ -31,14 +33,24 @@ object Notifications {
             },
         )
         manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_SALES, "Neue Aktionen", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Produkte der Marken, denen du folgst, sind neu in Aktion"
+            },
+        )
+        manager.createNotificationChannel(
             NotificationChannel(CHANNEL_REFRESH, "Aktualisierung", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Wird kurz angezeigt, während Preise im Hintergrund geprüft werden"
             },
         )
     }
 
+    fun showPriceChanges(context: Context, content: NotificationContent) = show(context, content, CHANNEL_PRICES, ID_PRICES)
+
+    /** [attempt]: a second attempt reports other brands than the first, so it gets a notification of its own. */
+    fun showNewSales(context: Context, content: NotificationContent, attempt: Int) = show(context, content, CHANNEL_SALES, ID_SALES + attempt)
+
     @SuppressLint("MissingPermission") // checked below
-    fun showPriceChanges(context: Context, content: NotificationContent) {
+    private fun show(context: Context, content: NotificationContent, channel: String, id: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -54,7 +66,7 @@ object Notifications {
         content.lines.take(MAX_LINES).forEach(style::addLine)
         if (content.lines.size > MAX_LINES) style.setSummaryText("+${content.lines.size - MAX_LINES} weitere")
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_PRICES)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_koerb)
             .setContentTitle(content.title)
             .setContentText(content.summary)
@@ -62,7 +74,7 @@ object Notifications {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        NotificationManagerCompat.from(context).notify(ID_PRICES, notification)
+        NotificationManagerCompat.from(context).notify(id, notification)
     }
 
     fun refreshForegroundInfo(context: Context): ForegroundInfo {
