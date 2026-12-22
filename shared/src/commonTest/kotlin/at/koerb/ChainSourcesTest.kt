@@ -5,15 +5,18 @@ import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.MultiBuy
+import at.koerb.model.PriceScope
 import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
+import at.koerb.sources.BillaSource
 import at.koerb.sources.DmSource
 import at.koerb.sources.HoferSource
 import at.koerb.sources.LidlSource
 import at.koerb.sources.MpreisSource
 import at.koerb.sources.PennySource
+import at.koerb.sources.PoliteGate
 import at.koerb.sources.RefreshResult
 import at.koerb.sources.createHttpClient
 import io.ktor.client.HttpClient
@@ -29,12 +32,17 @@ import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Instant
 
 /**
@@ -108,6 +116,49 @@ class ChainSourcesTest {
         assertEquals("30", url.parameters["pageSize"])
         assertEquals("false", url.parameters["enablePersonalization"])
         assertEquals(2, offers.size)
+    }
+
+    // --- BILLA ---
+
+    /** Four products from the page shop.billa.at/aktionen, 22.12.2026, trimmed to the fields Körb reads. */
+    private val billaSalesLive = """{"count":4,"offset":0,"total":907,"results":[{"sku":"00-416106","name":"Iglo Polar-Dorsch Müllerin","brand":{"name":"Iglo"},"amount":"300","volumeLabelShort":"g","packageLabel":"Packung","weightArticle":false,"inPromotion":true,"badges":["gs-msc","tiefkuehlung"],"price":{"baseUnitShort":"kg","crossed":899,"discountPercentage":-33,"regular":{"perStandardizedQuantity":1997,"promotionQuantity":3,"standardizedPromotionQuantity":3,"promotionText":"Bei 3 Packungen je","promotionType":"PER_SET_OF","promotionBasePrice":2997,"promotionValue":899,"tags":["pt-2plus1","pt-multi"],"value":599},"standard":{"perStandardizedQuantity":2997,"value":899}}},{"sku":"00-593375","name":"Puten Extrawurst","amount":"1000","volumeLabelShort":"g","packageLabel":"Kilo","weightArticle":true,"inPromotion":true,"badges":["kuehlung"],"price":{"baseUnitShort":"g","crossed":1990,"discountPercentage":-20,"regular":{"perStandardizedQuantity":159,"promotionQuantity":0.001,"standardizedPromotionQuantity":1,"promotionType":"FROM","promotionBasePrice":199,"promotionValue":1990,"tags":["pt-aktion","pt-multi"],"value":1590},"standard":{"perStandardizedQuantity":199,"value":1990},"lowestPrice":1590}},{"sku":"00-440171","name":"Berger Backofenschinken","brand":{"name":"Berger"},"amount":"1000","volumeLabelShort":"g","packageLabel":"Kilo","weightArticle":true,"inPromotion":true,"badges":["kuehlung","homecountry"],"price":{"baseUnitShort":"g","crossed":2450,"discountPercentage":-26,"regular":{"perStandardizedQuantity":179,"promotionQuantity":0.1,"standardizedPromotionQuantity":100,"promotionText":"ab 0.100 Kilo","promotionType":"FROM","promotionBasePrice":245,"promotionValue":2450,"tags":["pt-multi"],"value":1790},"standard":{"perStandardizedQuantity":245,"value":2450},"lowestPrice":1690}},{"sku":"00-437543","name":"Gösser Märzen","brand":{"name":"Gösser"},"amount":"0.33","volumeLabelShort":"liter","packageLabel":"Flasche","weightArticle":false,"inPromotion":true,"badges":["pp-veget","pp-vegan","homecountry"],"price":{"baseUnitShort":"ml","crossed":129,"discountPercentage":-50,"regular":{"perStandardizedQuantity":97,"promotionBasePrice":196,"promotionValue":129,"tags":["pt-satterrabatt","pt-tiefpreis"],"value":64},"standard":{"perStandardizedQuantity":196,"value":129},"lowestPrice":97}}]}"""
+
+    @Test fun billaKindsOfDeals() {
+        val (fish, sausage, ham, beer) = BillaSource.parseProductsResponse(billaSalesLive, PriceScope.National)
+
+        // "Bei 3 Packungen je": only full sets get the deal
+        assertEquals(Cents(899), fish.price)
+        assertNull(fish.regularPrice)
+        assertEquals("2+1 gratis", fish.promoText)
+        assertEquals(Cents(599), fish.multiBuy?.pricePerItem)
+        assertEquals(listOf(899L, 1798, 1798, 2697), (1..4).map { fish.totalFor(it).value })
+
+        // weighed goods "from 0.001 kg" are simply cheaper
+        for ((offer, price, before) in listOf(Triple(sausage, 1590L, 1990L), Triple(ham, 1790L, 2450L))) {
+            assertEquals(Cents(price), offer.price)
+            assertEquals(Cents(before), offer.regularPrice)
+            assertNull(offer.multiBuy)
+        }
+        assertEquals("-20 %" to "-26 %", sausage.promoText to ham.promoText)
+
+        assertEquals(Cents(64) to Cents(129), beer.price to beer.regularPrice)
+        assertEquals("-50 %", beer.promoText)
+    }
+
+    /** BILLA names the package: "ab 2 Flaschen", "ab 3 Packungen", … */
+    @Test fun billaQuantityDealsInAnyPackage() {
+        fun deal(regular: String) = BillaSource.parseProductsResponse(
+            """{"results":[{"sku":"1","name":"Saft","price":{"regular":{"value":150,$regular},"standard":{"value":200}}}]}""", PriceScope.National,
+        ).single()
+        val bottles = deal(""""promotionType":"FROM","promotionQuantity":2,"promotionText":"ab 2 Flaschen"""")
+        assertEquals("ab 2 Stk je € 1,50", bottles.promoText)
+        assertEquals(MultiBuy(2, Cents(150)), bottles.multiBuy)
+        assertEquals(Cents(300), bottles.totalFor(2))
+        // a set without a known name, or one whose name doesn't fit the number
+        val set = deal(""""promotionType":"PER_SET_OF","promotionQuantity":4,"promotionText":"Bei 4 Dosen je","tags":["pt-2plus1"]""")
+        assertEquals("4 um € 6,00", set.promoText)
+        assertEquals(Cents(600), set.totalFor(4))
+        assertEquals(Cents(600), set.totalFor(3)) // three single ones, not the deal
     }
 
     // --- HOFER ---
@@ -263,6 +314,46 @@ class ChainSourcesTest {
         assertEquals(stored, found.offer.product)
         assertEquals(Cents(157), found.offer.price)
         assertEquals(RefreshResult.NotFound, results[gone.key])
+    }
+
+    /** Every full set is called "1+1 gratis"; quantity and prices say which one it is. */
+    @Test fun mpreisSets() {
+        fun price(numbers: String) = MpreisSource.parsePrice(Json.parseToJsonElement("{$numbers}"))!!
+        fun set(count: Int, each: String, single: String) =
+            price(""""effective":$each,"original":$single,"promotionType":"1+1 gratis","wholesale":{"minQuantity":$count}""")
+        // prices as shown on mpreis.at on 22.12.2026
+        assertEquals(MpreisSource.MpreisPrice(Cents(798), null, "2+1 gratis"), set(3, "5.32", "7.98"))
+        assertEquals("4+2 gratis", set(6, "1.12", "1.68").promoText)
+        assertEquals("1+1 gratis", set(2, "1.49", "2.98").promoText)
+        assertEquals("3 um € 4,50", set(3, "1.5", "1.79").promoText) // not "x+y"
+        assertEquals("1+1 gratis", price(""""effective":2.98,"original":2.98,"promotionType":"1+1 gratis"""").promoText)
+        assertEquals(MpreisSource.MpreisPrice(Cents(299), Cents(399), "Preisgesenkt"), price(""""effective":2.99,"original":3.99,"promotionType":"Preisgesenkt""""))
+    }
+
+    /** Not captured: put together from the search above, a price from [mpreisPricesLive] and the site's code. */
+    @Test fun mpreisSalesComeWithTheirPrices() = runTest {
+        fun document(id: String, stores: String) = """{"document":{"id":"$id","name":"Produkt $id","product_store_data":$stores}}"""
+        fun store(id: String) = """{"productId":"1","storeId":"$id","available":true,"sitePrice":{"effective":0.75,"original":0.89,"promotionType":"In der Menge billiger","wholesale":{"minQuantity":2}}}"""
+        val hits = listOf(document("1", "[${store("8450")}]"), document("2", store("8450")), document("3", "[${store("1")}]"), document("4", "[]"))
+        val recorder = Recorder { """{"results":[{"found":1686,"hits":$hits,"request_params":{"per_page":250}}]}""" }
+        val source = MpreisSource(recorder.client, PoliteGate(Duration.ZERO))
+        val page = source.salesPage(region, 0)
+
+        val request = recorder.requests.single() // no second request for the prices
+        val search = Json.parseToJsonElement((request.body as TextContent).text).jsonObject["searches"]!!.jsonArray.single().jsonObject
+        fun field(name: String) = search[name]!!.jsonPrimitive.content
+        assertEquals(listOf("*", "1", "250"), listOf(field("q"), field("page"), field("per_page")))
+        assertTrue(
+            field("filter_by").endsWith(
+                "&& \$product_store_data(storeId:=8450 && sitePrice.effective:>0 && sitePrice.promotionType:=[`1+1 gratis`,`In der Menge billiger`,`Preisgesenkt`])",
+            ),
+            field("filter_by"),
+        )
+        assertTrue(field("include_fields").endsWith(",\$product_store_data(productId,storeId,available,sitePrice,strategy:nest_array)"))
+        assertEquals(listOf("1", "2"), page.offers.map { it.product.key.chainProductId }) // the others have no price for the store
+        assertEquals(MultiBuy(2, Cents(75)), page.offers.first().multiBuy)
+        assertTrue(page.hasMore && source.salesPage(region, 5).hasMore)
+        assertFalse(source.salesPage(region, 6).hasMore)
     }
 
     // --- Lidl ---

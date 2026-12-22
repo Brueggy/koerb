@@ -179,9 +179,8 @@ private fun LineChooser(
             Column(Modifier.padding(top = 12.dp)) {
                 Button(onClick = onDone) { Text("Fertig") }
                 Text(
-                    "Wem willst du folgen? Alle Aktionen eines Geschäfts gibt es derzeit bei ${namesOf(listed)} (bei Lidl nur Essen und " +
-                        "Trinken), sonst einzelne Marken. Höchstens ${SaleLine.MAX_PER_CHAIN} je Kette, damit die Shops nicht zu viele " +
-                        "Anfragen bekommen.",
+                    "Folge einzelnen Marken oder allen Aktionen von ${namesOf(listed)} (bei SPAR und Lidl nur Essen und Trinken). " +
+                        "Höchstens ${SaleLine.MAX_PER_CHAIN} je Kette, damit die Shops nicht zu viele Anfragen bekommen.",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 8.dp),
                 )

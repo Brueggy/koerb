@@ -24,7 +24,10 @@ interface ChainSource {
     /** Whether the shop has a list of everything it has on sale, see [salesPage]. */
     val hasSalesList: Boolean get() = false
 
-    /** Page [page] (from 0) of everything the shop has on sale, announced offers included. Only with [hasSalesList]. */
+    /**
+     * Page [page] of everything the shop has on sale, announced offers included. Only with [hasSalesList].
+     * Starts at 0; after that, ask for [SearchPage.next].
+     */
     suspend fun salesPage(region: RegionContext, page: Int): SearchPage = throw SourceException(chain, "hat keine Liste der Aktionen")
 
     /**
@@ -46,12 +49,39 @@ interface ChainSource {
     }
 }
 
-data class SearchPage(val offers: List<Offer>, val hasMore: Boolean) {
+/** [next]: the page to ask for when [hasMore], where it isn't simply the following one ([Departments]). */
+data class SearchPage(val offers: List<Offer>, val hasMore: Boolean, val next: Int? = null) {
     companion object {
         /** [total]: number of hits on all pages; when the shop doesn't say, there may be more until a page is empty. */
         fun of(offers: List<Offer>, total: Int?, page: Int, size: Int) =
             SearchPage(offers, hasMore = if (total != null) (page + 1) * size < total else offers.isNotEmpty())
     }
+}
+
+/** Page numbers for a list of sales that the shop only gives department by department. */
+internal class Departments(vararg names: String) {
+    private val names = names.toList()
+
+    /** The department that [page] is in, and the page's number there, from 0. */
+    fun at(page: Int): Pair<String, Int> = names[page / PAGES] to page % PAGES
+
+    /** [more]: whether the department goes on after [page]. */
+    fun answer(offers: List<Offer>, more: Boolean, page: Int) = SearchPage(
+        offers,
+        hasMore = more || page / PAGES < names.lastIndex,
+        next = if (more) page + 1 else (page / PAGES + 1) * PAGES,
+    )
+
+    private companion object {
+        const val PAGES = 1000
+    }
+}
+
+/** What is on sale among [offers], a page of a shop's list of sales. If nothing is, the shop no longer filters the list. */
+internal fun onlySales(chain: Chain, offers: List<Offer>): List<Offer> {
+    val sales = offers.filter { it.isPromo || it.promoText != null }
+    if (offers.isNotEmpty() && sales.isEmpty()) throw SourceException(chain, "die Liste enthält keine Aktionen mehr")
+    return sales
 }
 
 sealed interface RefreshResult {

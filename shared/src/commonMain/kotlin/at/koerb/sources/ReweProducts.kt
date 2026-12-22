@@ -23,8 +23,11 @@ import kotlinx.serialization.json.JsonPrimitive
  *  - price.regular.value: cents for `amount`; the price that applies now.
  *  - price.standard.value: the normal price; price.crossed: the struck-through price, a plain number of cents.
  *  - price.discountPercentage (-24), price.validityStart / validityEnd ("2026-12-23"), regular.tags ("pt-aktion").
- *  - Multi-buy: regular.promotionType "FROM", promotionQuantity 2, promotionText "ab 2 Stk"; then regular.value is
- *    the price each from that quantity on, and standard.value what one item costs.
+ *  - Multi-buy: regular.promotionType "FROM", promotionQuantity 2, promotionText "ab 2 Stk" (or "ab 2 Flaschen",
+ *    "ab 3 Packungen", …); then regular.value is the price each from that quantity on, and standard.value what one
+ *    item costs. Weighed items have "FROM" with 0.001 or 0.1 (kg), which is simply a lower price.
+ *  - Full sets only (BILLA's page of sales, 22.12.2026): promotionType "PER_SET_OF", promotionQuantity 3, promotionText
+ *    "Bei 3 Packungen je", tags ["pt-2plus1", "pt-multi"]; regular.value is the price each in a full set.
  *  - price.lowestPrice: lowest price of the last 30 days (EU Omnibus rule), NOT a struck-through price.
  *  - No GTINs.
  */
@@ -45,6 +48,16 @@ internal object ReweProducts {
             if (skipOver && today != null && end != null && end < today) null else parseItem(element, chain, scope, webBase, today)
         }
     }
+
+    /** Whether there are more items after the page [body], which was asked for as number [page] with [size] items. */
+    fun hasMore(body: String, page: Int, size: Int): Boolean {
+        val total = intIn(body, "total") ?: return parseCount(body) >= size
+        // what the shop says it sent, in case it gives fewer per page than asked for
+        val offset = intIn(body, "offset") ?: (page * size)
+        return offset + (intIn(body, "count")?.takeIf { it > 0 } ?: size) < total
+    }
+
+    private fun parseCount(body: String): Int = lenientJson.parseToJsonElement(body).obj()?.get("results").arr()?.size ?: 0
 
     fun parseItem(element: JsonElement, chain: Chain, scope: PriceScope, webBase: String, today: LocalDate? = null): Offer? {
         val item = element.obj() ?: return null
@@ -72,20 +85,25 @@ internal object ReweProducts {
             end != null -> " bis $end"
             else -> ""
         }
-        val promotionQuantity = item.double("price", "regular", "promotionQuantity") ?: 0.0
-        val multiBuy = (item.string("price", "regular", "promotionType") == "FROM" || promotionQuantity > 1.0) &&
-            standard != null && standard > current
+        val promotionType = item.string("price", "regular", "promotionType")
+        val promotionQuantity = item.double("price", "regular", "promotionQuantity") ?: if (promotionType == "FROM") 2.0 else 1.0
+        val multiBuy = promotionQuantity > 1.0 && standard != null && standard > current
 
         val price: Cents
         val regular: Cents?
         val promoText: String?
         if (multiBuy) {
-            // "ab 2 Stk je € 2,49": one item costs the standard price
+            // one item costs the standard price; the deal goes into the text, in a form MultiBuy can read
             price = standard!!
             regular = null
-            val condition = item.string("price", "regular", "promotionText")
-                ?: "ab ${promotionQuantity.toInt().coerceAtLeast(2)} Stk"
-            promoText = "$condition je ${current.format()}$period"
+            val count = promotionQuantity.toInt()
+            val tags = item.at("price", "regular", "tags").arr().orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
+            promoText = when {
+                count.toDouble() != promotionQuantity -> // "ab 1.5 Kilo"
+                    "${item.string("price", "regular", "promotionText") ?: "ab $promotionQuantity"} je ${current.format()}"
+                promotionType == "PER_SET_OF" -> tags.firstNotNullOfOrNull { plusDeal(it, count) } ?: "$count um ${Cents(current.value * count).format()}"
+                else -> "ab $count Stk je ${current.format()}"
+            } + period
         } else {
             price = current
             regular = (crossed ?: standard)?.takeIf { it > price }
@@ -119,6 +137,14 @@ internal object ReweProducts {
             promoText = promoText,
             available = !upcoming && item.bool("available") != false,
         )
+    }
+
+    private val plusTag = Regex("""pt-(\d)plus(\d)""")
+
+    /** "pt-2plus1" -> "2+1 gratis", if that makes a set of [count]. */
+    private fun plusDeal(tag: String, count: Int): String? {
+        val (pay, free) = plusTag.matchEntire(tag)?.destructured ?: return null
+        return "$pay+$free gratis".takeIf { pay.toInt() + free.toInt() == count }
     }
 
     private fun date(item: JsonObject, field: String): LocalDate? =

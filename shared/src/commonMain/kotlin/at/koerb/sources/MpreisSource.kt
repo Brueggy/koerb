@@ -18,10 +18,12 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 
 /**
  * MPREIS via the two calls its website makes (the old Algolia index from Heisse Preise is gone).
@@ -36,6 +38,11 @@ import kotlin.coroutines.cancellation.CancellationException
  *     -> `[{"productId","site","price":{"effective","original","base","promotionType","wholesale":{"minQuantity"}}}]`.
  *     Multi-buy deals ("In der Menge billiger", wholesale.minQuantity 2): `effective` applies from 2 items on and
  *     `original` is what one item costs.
+ *  - Everything on sale (the page mpreis.at/aktionen/aktuell/alle-produkte-in-aktion, opened once in a browser on
+ *    22.12.2026): the same search with q=* and a filter on the join `product_store_data`, whose `sitePrice` has the
+ *    prices of one store. The kinds of deals there: "1+1 gratis" (all full sets: 1+1, 2+1, 4+2, …; 301 products), "In
+ *    der Menge billiger" (540) and "Preisgesenkt" (845). The filter's text is put together from the site's code, and
+ *    Körb hasn't sent it yet. A full set shows the price each in the set ("Bei 3 Stk. je 5,32", "2+1 gratis").
  *  - Prices differ per store. Körb uses store [MARKET_ID] (the store the old search index was named after) until
  *    a store picker exists.
  *  - Items sold by weight (productCustomAttributes.weightDependent) weren't in the capture; their price basis is
@@ -55,10 +62,20 @@ class MpreisSource(
         return SearchPage.of(priced(body), found(body), page, PRICE_BATCH)
     }
 
-    private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
-        http.post(SEARCH_URL) {
-            setBody(TextContent(searchBody(query, size, page), ContentType.Application.Json))
-        }.bodyAsText()
+    override val hasSalesList: Boolean get() = true
+
+    /** The prices come along, so that 1700 products don't take another 34 requests. */
+    override suspend fun salesPage(region: RegionContext, page: Int): SearchPage {
+        val body = post(searchBody("*", MAX_PER_PAGE, page, onSale = true))
+        // the size the shop used, in case it gives fewer per page than asked for
+        val size = result(body)?.double("request_params", "per_page")?.toInt()?.takeIf { it > 0 } ?: MAX_PER_PAGE
+        return SearchPage.of(onlySales(chain, parseSalesResponse(body)), found(body), page, size)
+    }
+
+    private suspend fun load(query: String, page: Int, size: Int): String = post(searchBody(query, size, page))
+
+    private suspend fun post(body: String): String = gate.pass {
+        http.post(SEARCH_URL) { setBody(TextContent(body, ContentType.Application.Json)) }.bodyAsText()
     }
 
     private suspend fun priced(body: String): List<Offer> {
@@ -123,8 +140,15 @@ class MpreisSource(
         private const val PRICE_BATCH = 50
         private const val MAX_PER_PAGE = 250
 
-        /** The Typesense request mpreis.at sends, without its per-store join and facets. */
-        fun searchBody(query: String, limit: Int, page: Int = 0): String = buildJsonObject {
+        private const val STORE_PRICES = "product_store_data"
+        private const val ON_SALE = "$$STORE_PRICES(storeId:=$MARKET_ID && sitePrice.effective:>0 && " +
+            "sitePrice.promotionType:=[`1+1 gratis`,`In der Menge billiger`,`Preisgesenkt`])"
+
+        /**
+         * The Typesense request mpreis.at sends, without its facets. [onSale]: only what store [MARKET_ID] has on sale,
+         * with its prices; otherwise without the join to the stores' prices.
+         */
+        fun searchBody(query: String, limit: Int, page: Int = 0, onSale: Boolean = false): String = buildJsonObject {
             put("searches", buildJsonArray {
                 add(buildJsonObject {
                     put("collection", "products")
@@ -135,14 +159,15 @@ class MpreisSource(
                             "mixins.markantAttributes.data.gtin,code",
                     )
                     put("query_by_weights", "5,4,3,2,1")
-                    put("filter_by", "available:=true && priceMissing:=false && categoriesMissing:=false")
+                    put("filter_by", "available:=true && priceMissing:=false && categoriesMissing:=false" + if (onSale) " && $ON_SALE" else "")
                     put("sort_by", "_text_match:desc,mixins.mpreisAttributes.popularity:asc,imageMissing:asc")
                     put(
                         "include_fields",
                         "id,code,name,description,image,prices,mixins.markantAttributes.data.description.brandName," +
                             "mixins.markantAttributes.data.gtin,mixins.mpreisAttributes.gtins," +
                             "mixins.productCustomAttributes.packagingUnit,mixins.productCustomAttributes.weightDependent," +
-                            "mixins.markantAttributes.data.measurement.netContentStatement",
+                            "mixins.markantAttributes.data.measurement.netContentStatement" +
+                            if (onSale) ",$$STORE_PRICES(productId,storeId,available,sitePrice,strategy:nest_array)" else "",
                     )
                     put("page", page + 1) // Typesense counts from 1
                     put("per_page", limit.coerceIn(1, MAX_PER_PAGE))
@@ -150,14 +175,24 @@ class MpreisSource(
             })
         }.toString()
 
-        private fun found(body: String): Int? =
-            lenientJson.parseToJsonElement(body).obj()?.get("results").arr()?.firstOrNull()?.obj()?.double("found")?.toInt()
+        private fun result(body: String): JsonObject? =
+            lenientJson.parseToJsonElement(body).obj()?.get("results").arr()?.firstOrNull()?.obj()
 
-        fun parseSearchResponse(body: String): List<MpreisHit> {
-            val root = lenientJson.parseToJsonElement(body).obj() ?: return emptyList()
-            val result = root["results"].arr()?.firstOrNull()?.obj() ?: return emptyList()
+        private fun found(body: String): Int? = result(body)?.double("found")?.toInt()
+
+        private fun documents(body: String): List<JsonObject> {
+            val result = result(body) ?: return emptyList()
             result.string("error")?.let { throw SourceException(Chain.MPREIS, it) }
-            return result["hits"].arr().orEmpty().mapNotNull { it.obj()?.get("document")?.let(::parseDocument) }
+            return result["hits"].arr().orEmpty().mapNotNull { it.obj()?.get("document").obj() }
+        }
+
+        fun parseSearchResponse(body: String): List<MpreisHit> = documents(body).mapNotNull(::parseDocument)
+
+        /** Hits that carry the price of store [MARKET_ID] in `product_store_data`, one object or a list of them. */
+        fun parseSalesResponse(body: String): List<Offer> = documents(body).mapNotNull { document ->
+            val stores = document[STORE_PRICES].let { it.arr() ?: listOfNotNull(it) }.mapNotNull { it.obj() }
+            val store = stores.firstOrNull { it.string("storeId") == MARKET_ID } ?: stores.singleOrNull()?.takeIf { it.string("storeId") == null }
+            parsePrice(store?.get("sitePrice"))?.let { parseDocument(document)?.toOffer(it) }
         }
 
         fun parseDocument(element: JsonElement): MpreisHit? {
@@ -189,6 +224,10 @@ class MpreisSource(
             val original = price.double("original")?.takeIf { it > 0.0 }?.let(Cents::ofEuros)
             val label = price.string("promotionType")?.trim()
             val minQuantity = price.double("wholesale", "minQuantity")?.toInt() ?: 0
+            if (label?.contains("gratis", ignoreCase = true) == true && original != null) {
+                // every full set is called "1+1 gratis"; the numbers say which one it is
+                return MpreisPrice(original, null, plusDeal(minQuantity, effective, original) ?: label)
+            }
             if (minQuantity >= 2 && effective != null && original != null && effective < original) {
                 // "In der Menge billiger": one item costs the original price
                 return MpreisPrice(original, null, "ab $minQuantity Stk. je ${effective.format()}")
@@ -196,6 +235,14 @@ class MpreisSource(
             val current = effective ?: original ?: return null
             val regular = original?.takeIf { it > current }
             return MpreisPrice(current, regular, label ?: if (regular != null) "Aktion" else null)
+        }
+
+        /** 3 items at € 5,32 each instead of € 7,98 -> "2+1 gratis". */
+        private fun plusDeal(count: Int, each: Cents?, single: Cents): String? {
+            if (count < 2 || each == null || each >= single) return null
+            val pay = (count * each.value + single.value / 2) / single.value
+            val exact = abs(pay * single.value - count * each.value) <= count // each is rounded
+            return if (exact && pay in 1 until count) "$pay+${count - pay} gratis" else "$count um ${Cents(count * each.value).format()}"
         }
 
         /** "08003340804750" (GTIN-14 with a leading zero) -> "8003340804750". */

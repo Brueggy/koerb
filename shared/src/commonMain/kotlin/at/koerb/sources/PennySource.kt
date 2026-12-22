@@ -46,7 +46,7 @@ class PennySource(
 
     override suspend fun salesPage(region: RegionContext, page: Int): SearchPage {
         val body = get(OFFERS_URL, page, LIST_PAGE_SIZE)
-        return SearchPage.of(parseProductsResponse(body, today(), skipOver = true), intIn(body, "total"), page, LIST_PAGE_SIZE)
+        return SearchPage(parseProductsResponse(body, today(), skipOver = true), ReweProducts.hasMore(body, page, LIST_PAGE_SIZE))
     }
 
     private fun today(): LocalDate = clock.todayIn(ZONE)

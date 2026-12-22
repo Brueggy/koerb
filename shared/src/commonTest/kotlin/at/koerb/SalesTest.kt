@@ -20,6 +20,7 @@ import at.koerb.sales.isSale
 import at.koerb.sources.BillaSource
 import at.koerb.sources.CachedSource
 import at.koerb.sources.ChainSource
+import at.koerb.sources.Departments
 import at.koerb.sources.DmSource
 import at.koerb.sources.HoferSource
 import at.koerb.sources.LidlSource
@@ -28,6 +29,8 @@ import at.koerb.sources.PennySource
 import at.koerb.sources.PoliteGate
 import at.koerb.sources.SearchPage
 import at.koerb.sources.SparSource
+import at.koerb.sources.onlySales
+import at.koerb.sources.SourceException
 import at.koerb.sources.createHttpClient
 import at.koerb.ui.SalesModel
 import io.ktor.client.HttpClient
@@ -44,6 +47,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -350,6 +354,36 @@ class SalesCheckerTest {
         assertFalse(followed().single().complete)
     }
 
+    @Test fun aListByDepartmentIsReadToTheEnd() = runTest {
+        // the second department has nothing on sale, the third only products of the first, on two pages
+        val departments = Departments("a", "b", "c", "d")
+        val content = mapOf("a" to listOf(onSale(1..2), onSale(3..4)), "b" to listOf(emptyList()), "c" to listOf(onSale(1..2), onSale(3..4)), "d" to listOf(onSale(5..6)))
+        val asked = mutableListOf<String>()
+        val shop = object : ChainSource {
+            override val chain = Chain.PENNY
+            override val hasSalesList = true
+            override suspend fun search(query: String, region: RegionContext, limit: Int) = error("not asked for")
+            override suspend fun salesPage(region: RegionContext, page: Int): SearchPage {
+                val (name, number) = departments.at(page)
+                asked += "$name$number"
+                return departments.answer(content.getValue(name)[number], more = number + 1 < content.getValue(name).size, page)
+            }
+        }
+        repository.followLine(penny)
+        checker(shop).check()
+        assertEquals(listOf("a0", "a1", "b0", "c0", "c1", "d0"), asked)
+        assertEquals(6, followed().single().current.size)
+        assertTrue(followed().single().complete)
+    }
+
+    @Test fun aListThatIsNoLongerFilteredIsAnError() {
+        val normal = offer(Chain.BILLA, "1", "Mehl", null, 99)
+        val sale = offer(Chain.BILLA, "2", "Butter", null, 199, before = 299)
+        assertEquals(listOf(sale), onlySales(Chain.BILLA, listOf(normal, sale)))
+        assertTrue(onlySales(Chain.BILLA, emptyList()).isEmpty())
+        assertFailsWith<SourceException> { onlySales(Chain.BILLA, listOf(normal)) }
+    }
+
     @Test fun anEmptyListIsAnErrorAndKeepsTheSales() = runTest {
         repository.followLine(penny)
         val shop = ListingShop(Chain.PENNY, listOf(onSale(1..3)))
@@ -474,7 +508,7 @@ class SearchPageTest {
         assertEquals("50" to "50", parameter("offset") to parameter("fetchsize"))
     }
 
-    @Test fun onlyPennyAndLidlHaveAListOfAllSales() = runTest {
+    @Test fun listsOfAllSales() = runTest {
         val penny = PennySource(http("""{"total":250,"results":[]}"""), gate)
         assertTrue(penny.salesPage(wien, 1).hasMore)
         assertEquals("/api/product-discovery/categories/alle-angebote-99000000/products", requests.last().url.encodedPath)
@@ -487,9 +521,47 @@ class SearchPageTest {
         assertNull(parameter("q"))
         assertEquals("100" to "100", parameter("offset") to parameter("fetchsize"))
         val http = http("{}")
-        val others = listOf(BillaSource(http, gate), SparSource(http, gate), HoferSource(http, gate), MpreisSource(http, gate), DmSource(http, gate))
-        assertTrue(CachedSource(penny).hasSalesList && CachedSource(lidl).hasSalesList)
-        assertTrue(others.none { it.hasSalesList })
+        val all = listOf(penny, lidl, BillaSource(http, gate), SparSource(http, gate), HoferSource(http, gate), MpreisSource(http, gate), DmSource(http, gate))
+        assertEquals(setOf(Chain.HOFER, Chain.DM), all.filterNot { CachedSource(it).hasSalesList }.map { it.chain }.toSet())
+    }
+
+    @Test fun billaListsItsSalesByDepartment() = runTest {
+        val billa = BillaSource(http("""{"count":100,"offset":0,"total":101,"results":[]}"""), gate)
+        val first = billa.salesPage(wien, 0)
+        assertEquals("/api/product-discovery/categories/obst-und-gemuese-13751/products", requests.last().url.encodedPath)
+        assertEquals(listOf("true", "relevance", "0", "100"), listOf("inPromotion", "sortBy", "page", "pageSize").map(::parameter))
+        billa.salesPage(wien, first.next!!)
+        assertEquals("1", parameter("page"))
+
+        // every department once, one page each
+        val small = BillaSource(http("""{"count":0,"offset":0,"total":0,"results":[]}"""), gate)
+        requests.clear()
+        var page: Int? = 0
+        while (page != null) page = small.salesPage(wien, page).let { answer -> answer.next.takeIf { answer.hasMore } }
+        assertEquals(13, requests.map { it.url.encodedPath }.toSet().size)
+        assertEquals(13, requests.size)
+        assertTrue(requests.size + 4 <= SalesChecker.MAX_LIST_PAGES) // the big departments had 4 more pages on 22.12.2026
+    }
+
+    @Test fun aShopThatSendsLessThanAskedForIsReadOn() = runTest {
+        val billa = BillaSource(http("""{"count":50,"offset":50,"total":120,"results":[]}"""), gate)
+        assertEquals(2, billa.salesPage(wien, 1).next) // 100 of 120 seen, not 200
+        val spar = SparSource(http("""{"totalHits":120,"hits":[],"paging":{"hitsPerPage":50,"pageCount":3}}"""), gate)
+        assertEquals(2, spar.salesPage(wien, 1).next)
+    }
+
+    @Test fun sparListsFoodAndDrinksOnOffer() = runTest {
+        val spar = SparSource(http("""{"totalHits":905,"hits":[]}"""), gate)
+        val food = spar.salesPage(wien, 0)
+        assertEquals("/ecom/pw/v1/search/v1/navigation", requests.last().url.encodedPath)
+        assertEquals(listOf("inAngebot:true", "pwCategoryIds:lebensmittel"), requests.last().url.parameters.getAll("filter"))
+        assertEquals(listOf("*", "1", "8999", "100"), listOf("query", "page", "marketId", "hitsPerPage").map(::parameter))
+        assertEquals(1, food.next)
+        val drinks = spar.salesPage(wien, 9) // the last page of food
+        assertTrue(drinks.hasMore)
+        spar.salesPage(wien, drinks.next!!)
+        assertEquals(listOf("inAngebot:true", "pwCategoryIds:getraenke"), requests.last().url.parameters.getAll("filter"))
+        assertEquals("1", parameter("page"))
     }
 
     @Test fun dmAndMpreis() = runTest {

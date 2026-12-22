@@ -80,21 +80,17 @@ Assumptions I made. Change them if they're wrong:
 - On sale = reduced, multi-buy deal or promotion text; everything at Lidl, whose site lists only weekly offers. Stored in `sale_lines` and `sale_offers` (database version 4). New sales are reported in one notification of their own channel, never on the first check.
 - A refused or failed check keeps the last known sales and shows the reason.
 - **To check on the phone:** what the shops' searches return for "SPAR Natur pur", "Ja Natürlich" and so on, how many pages that takes, and dm's page parameter `currentPage` (taken from its answer, never sent before).
-- **Everything a store has on sale** (22.12.2026): `ChainSource.salesPage`, for shops with a list of it (`hasSalesList`); followed like a brand (`SaleLine.wholeStore`), at most 10 pages of 100 a day. An empty list counts as an error, so the last known sales stay. Körb has sent neither request yet:
+- **Everything a store has on sale** (22.12.2026): `ChainSource.salesPage`, for shops with a list of it (`hasSalesList`); followed like a brand (`SaleLine.wholeStore`), at most 25 requests a day and shop. An empty list, or one without a single sale in it, counts as an error, so the last known sales stay. **Körb itself has sent none of these requests yet**; check them on the phone first, page sizes included (100, MPREIS 250). With the user's OK the offers pages of BILLA, SPAR, HOFER and MPREIS were opened once each in Chrome on 22.12.2026, without any bot check; don't repeat that without need.
+  - BILLA: `/aktionen` shows 13 departments, each asked for as `categories/{slug}/products` with `inPromotion=true&sortBy=relevance`: 907 offers, about 17 requests (`Departments`).
+  - SPAR: the button "Im Angebot" adds `filter=inAngebot:true` to `…/search/v1/navigation?query=*&filter=pwCategoryIds:lebensmittel`: 905 offers in food. Drinks are asked for as `getraenke`, after that page's address.
+  - MPREIS: `/aktionen/aktuell/alle-produkte-in-aktion` filters the search by `product_store_data` (prices per store): 301 "1+1 gratis", 540 "In der Menge billiger", 845 "Preisgesenkt". The browser tool hides the filter's text, so ours is put together from the site's code and is the least certain of the five. The prices come along, about 7 requests.
   - PENNY: the category `alle-angebote-99000000` ("Alle Angebote"), from the public project lukasstransky/preisvergleich-scraper (July 2026). It also holds the coming weeks and past offers, which `price.validityStart` / `validityEnd` tell apart. PENNY's searches now use the start date too, so next week's price no longer passes for today's.
   - Lidl: the search without `q`, with `category.id=10068374` ("Essen & Trinken", the value in our own captured answer; two public projects send it like this).
-- **Open:** the same for the other chains. Looked for on 22.12.2026 in our captures, public code and web searches, without asking the shops:
-  - BILLA: about 10,600 available products, `inPromotion` per product, no category or filter for sales known.
-  - SPAR: 43,683 hits for everything; the known filters are brand, origin and `pwCategoryPathIDs`. The products carry `inAngebot` / `hasAktionsPrice`, but whether one can filter by them isn't known.
-  - HOFER: the product search without `q` returns the whole range; a filter for the category "HOFER PREISWOCHEN" isn't known.
-  - MPREIS: possible, not built yet. Its page `/aktionen/aktuell/alle-produkte-in-aktion` was opened once in Chrome on 22.12.2026 (with the user's OK, plus one "Mehr laden"; don't open it again without need). What it sends:
-    - GET `data-hub.mpreis.at/typesense-proxy/collections/products/documents/search` with `q=*`, `page`, `per_page=48` and a `filter_by` the browser tool hides. The site's code builds it as a join on `product_store_data` (`storeId`, `sitePrice.effective` > 0); the kind of deal is `sitePrice.promotionType`, facet `$product_store_data(sitePrice.promotionType)`.
-    - Prices of a page's products: the same address with `include_fields=$product_store_data(productId,storeId,available,sitePrice,strategy:nest_array)`.
-    - Kinds that day: "1+1 gratis" 301, "In der Menge billiger" 540, "Preisgesenkt" 845. That may be more than the 10 pages of 100 Körb reads, but the proxy may allow 250 per page.
-    - Set deals show as "2+1 gratis" or "4+2 gratis" with the price per item for the whole set, unlike "ab 2 billiger".
-  - Not opened yet, though the user allowed one visit each (22.12.2026): BILLA, SPAR and HOFER. HOFER's offers are under `/angebote/<date>`; for BILLA and SPAR the address of the offers page is still to be found by web search.
+- **Kinds of deals** learned from those pages, for searches and the basket too: BILLA's "ab 2 Flaschen" or "ab 3 Packungen" (only "Stk" was recognised before), full sets ("Bei 3 Packungen je", tag `pt-2plus1`, now "2+1 gratis"), weighed goods "ab 0.001 kg" (a plain reduction, shown at the full price before), and MPREIS's sets, all named "1+1 gratis".
+- **Open:** all sales of HOFER and dm.
+  - HOFER: `/angebote` lists the special buys by day (`/angebote/2026-12-22`), without a "statt" price on any product seen. The price cuts are on `/flugblatt/tiefpreis-aktionen`, which wasn't opened. The product search takes `categoryKey` (in the site's code), and "HOFER PREISWOCHEN" is category 1588161434751158, but it wasn't in the menu on 22.12.2026.
   - dm: no promotion seen in any answer.
-  - Going through the whole range every day is out of the question. The next step is one look per shop, with the user's OK.
+  - Going through the whole range every day is out of the question.
 
 **Ideas for later:** round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
 

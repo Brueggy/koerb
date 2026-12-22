@@ -82,13 +82,19 @@ class SalesChecker(
     private suspend fun checkStore(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
         val found = LinkedHashMap<ProductKey, Offer>()
         var page = 0
+        var asked = 0
         var more = true
         var repeated = false
-        while (more && page < MAX_LIST_PAGES) {
-            val answer = source.salesPage(region, page++)
-            val fresh = answer.offers.filter { it.product.key !in found }
-            fresh.forEach { found[it.product.key] = it }
-            repeated = answer.hasMore && fresh.isEmpty() && answer.offers.isNotEmpty() // the shop doesn't turn the page
+        var before = emptySet<ProductKey>()
+        while (more && asked < MAX_LIST_PAGES) {
+            val answer = source.salesPage(region, page)
+            asked++
+            page = answer.next ?: (page + 1)
+            answer.offers.forEach { found.getOrPut(it.product.key) { it } }
+            val keys = answer.offers.mapTo(HashSet()) { it.product.key }
+            // The same page again: the shop doesn't turn it. Known products alone say nothing, they can be in several departments.
+            repeated = answer.hasMore && keys.isNotEmpty() && keys == before
+            before = keys
             more = answer.hasMore && !repeated // a page can be empty when all its offers are over
         }
         // a store always has something on sale: more likely the list has moved, so the last known sales stay
@@ -126,8 +132,8 @@ class SalesChecker(
         /** At most 400 to 480 products per brand and day. */
         const val MAX_PAGES = 8
 
-        /** For a whole store: at most 1000 offers a day, 100 per page. */
-        const val MAX_LIST_PAGES = 10
+        /** For a whole store and day. BILLA needs the most, about 17: its sales come by department, 100 per page. */
+        const val MAX_LIST_PAGES = 25
         val MIN_GAP = 10.minutes
     }
 }
