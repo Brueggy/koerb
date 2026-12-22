@@ -52,7 +52,7 @@ Assumptions I made. Change them if they're wrong:
 
 **17.12.2026, later:** Penny, Hofer, MPreis and dm connected, and Lidl moved to its real field names; every chain that still exists now searches. Each adapter has a test against a captured live response, and one live search per chain through the app's own HTTP client worked. Released as 0.2.0. A failed shop request now shows a short German reason instead of Ktor's message with the whole URL.
 
-**22.12.2026:** checked on a real phone (Pixel 8 Pro, Wi-Fi debugging): "milch" gets results from Billa, Spar, Hofer, Lidl and Penny.
+**22.12.2026 (released as 0.3.1):** checked on a real phone (Pixel 8 Pro, Wi-Fi debugging): "milch" gets results from Billa, Spar, Hofer, Lidl and Penny.
 - Fixed: the first search in 0.3.0 never finished (it scrolled a result list that wasn't on screen yet), Lidl's 401, offers that haven't started yet counting as the cheapest, other pack sizes being added to the basket total unconverted, and the keyboard staying open over the results.
 - New: the basket can be filtered by chain (chips; the summary then covers that chain only). Built and installed, not yet tried on the phone, and neither is closing the keyboard after a search.
 - Hofer's API answered 403 (Akamai) to every request from the Mac that day, but works from the phone. Not worked around.
