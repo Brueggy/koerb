@@ -23,6 +23,7 @@ import at.koerb.sources.MpreisSource
 import at.koerb.sources.PennySource
 import at.koerb.sources.SparSource
 import at.koerb.sources.createHttpClient
+import at.koerb.sources.createImageClient
 import at.koerb.sources.shopErrorText
 import at.koerb.ui.BasketCompareModel
 import at.koerb.ui.SearchModel
@@ -42,8 +43,12 @@ class AppContainer(
     database: KoerbDatabase,
     http: HttpClient = createHttpClient(),
     clock: Clock = Clock.System,
+    imageHttp: () -> HttpClient = { createImageClient(clock = clock) },
 ) {
     val repository = KoerbRepository(database.dao(), clock)
+
+    /** For product pictures only; created when the first one is shown (the daily check needs none). */
+    internal val imageClient by lazy(imageHttp)
 
     val sources: Map<Chain, ChainSource> = listOf(
         BillaSource(http),

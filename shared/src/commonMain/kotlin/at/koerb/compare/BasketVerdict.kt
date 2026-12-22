@@ -9,24 +9,30 @@ fun BasketComparison.verdict(): BasketVerdict {
     val complete = ranked.filter { it.missing.isEmpty() }
     val best = complete.firstOrNull() ?: return incompleteVerdict(n)
 
-    val tied = complete.filter { it.dealTotal == best.dealTotal }
+    val tied = complete.filter { it.total == best.total }
     val compared = complete.size > 1
-    val allItems = if (n == 1) "das Produkt" else "alle $n Produkte"
+    val allItems = when {
+        n == 1 -> if (pieces == 1) "das Produkt" else "$pieces Stück"
+        pieces > n -> "alle $n Produkte ($pieces Stück)"
+        else -> "alle $n Produkte"
+    }
     val notes = buildList {
         if (!compared) {
             add(if (n == 1) "Nur dort gefunden, es gibt also keinen Vergleich." else "Nur ${best.chain.displayName} hat alle $n Produkte.")
         }
-        if (best.deals > 0) add("mit ${best.deals} Mengenaktion(en) je Stück gerechnet; je 1 Stück: ${best.total.format()}")
-        val single = cheapestCompleteSingle
-        if (single != null && single.total < best.total) {
-            add("Kaufst du von allem nur 1 Stück, ist ${single.chain.displayName} günstiger: ${single.total.format()}")
+        if (best.dealsUsed > 0) add("Mengenaktionen sind eingerechnet, ohne sie: ${best.regularTotal.format()}")
+        val withDeals = cheapestCompleteWithDeals
+        if (withDeals != null && withDeals.dealTotal < best.total) {
+            val deals = withDeals.dealsOpen
+            val which = deals.take(2).joinToString { "${it.product.name} ${it.multiBuy!!.label()}" } + if (deals.size > 2) " …" else ""
+            add("Noch günstiger mit mehr Stück: ${withDeals.chain.displayName}, umgerechnet ${withDeals.dealTotal.format()} für deine Menge ($which)")
         }
         if (best.uncertain > 0) {
             add("${best.uncertain} von $n Treffern bei ${best.chain.displayName} unsicher: bitte antippen und prüfen.")
-            complete.firstOrNull { it.uncertain == 0 }?.let { add("Nur mit sicheren Treffern: ${it.chain.displayName} ${it.dealTotal.format()}") }
+            complete.firstOrNull { it.uncertain == 0 }?.let { add("Nur mit sicheren Treffern: ${it.chain.displayName} ${it.total.format()}") }
         }
     }
-    return BasketVerdict("${if (compared) "🏆 " else ""}${names(tied)}: ${best.dealTotal.format()} für $allItems", notes)
+    return BasketVerdict("${if (compared) "🏆 " else ""}${names(tied)}: ${best.total.format()} für $allItems", notes)
 }
 
 private fun BasketComparison.incompleteVerdict(n: Int): BasketVerdict {

@@ -260,29 +260,31 @@ private fun BasketCompareResult(comparison: BasketComparison) {
 
 @Composable
 private fun ChainBasketRow(chain: ChainBasket, items: Int) {
-    var open by remember(chain) { mutableStateOf(false) }
+    var open by remember(chain.chain) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp)) {
         Row {
             Text((if (open) "▾ " else "▸ ") + chain.chain.displayName, modifier = Modifier.weight(1f))
-            Text(chain.dealTotal.format(), fontWeight = FontWeight.Bold)
+            Text(chain.total.format(), fontWeight = FontWeight.Bold)
         }
         Text(
             buildString {
                 append("${chain.found.size} von $items Produkten")
                 if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
-                if (chain.dealTotal != chain.total) append(" · je 1 Stück ${chain.total.format()}")
+                if (chain.dealTotal < chain.total) append(" · mit allen Mengenaktionen ${chain.dealTotal.format()}")
                 if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
             },
             style = MaterialTheme.typography.bodySmall,
         )
         if (open) {
-            chain.found.values.forEach { match ->
+            chain.found.forEach { (key, match) ->
                 val offer = match.offer
+                val count = chain.count(key)
                 Row(Modifier.padding(start = 12.dp, top = 2.dp)) {
                     Text(
                         listOfNotNull(
-                            offer.product.name,
+                            (if (count > 1) "$count × " else "") + offer.product.name,
                             offer.product.quantity?.label(),
+                            offer.multiBuy?.label(),
                             "unsicher".takeIf { !match.certain },
                             "andere Größe".takeIf { match.sameSize == false },
                         ).joinToString(" · "),
@@ -291,8 +293,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                     )
                     Spacer(Modifier.padding(start = 8.dp))
                     Text(
-                        (offer.multiBuy?.let { "${it.pricePerItem.format()} (${it.label()})" } ?: offer.price.format()) +
-                            if (match.isConverted) " → ${match.comparableItemPrice.format()}" else "",
+                        if (match.isConverted) "${offer.price.format()} → ${match.costFor(count).format()}" else match.costFor(count).format(),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

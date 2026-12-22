@@ -46,11 +46,15 @@ private data class PeriodCell(
 
 /** Basket total compared with last week / month / year, and the basket's lowest total in each period. */
 @Composable
-internal fun BasketSummaryCard(stats: BasketStats, title: String = "Korb gesamt") {
+internal fun BasketSummaryCard(stats: BasketStats, withDeals: Cents, title: String = "Korb gesamt") {
     val total = stats.currentTotal ?: return
     Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
-            Text("$title: ${total.format()} (${stats.items} Artikel)", style = MaterialTheme.typography.titleSmall)
+            val pieces = if (stats.pieces > stats.items) ", ${stats.pieces} Stück" else ""
+            Text("$title: ${total.format()} (${stats.items} Artikel$pieces)", style = MaterialTheme.typography.titleSmall)
+            if (withDeals < total) {
+                Text("mit Mengenaktionen ${withDeals.format()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             val newLow = stats.periods.filter { it.wholeBasket && it.isNewLow }.maxByOrNull { it.period.ordinal }
             newLow?.let { NewLowBadge("Günstigster Korb ${it.period.sinceText}") }
             PeriodGrid(
@@ -70,7 +74,7 @@ internal fun BasketSummaryCard(stats: BasketStats, title: String = "Korb gesamt"
                 showPercent = true,
             )
             Text(
-                "Verglichen werden nur Artikel, die damals schon im Korb waren und es jetzt zu kaufen gibt.",
+                "Verglichen werden nur Artikel, die damals schon im Korb waren und es jetzt zu kaufen gibt, ohne Mengenaktionen.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -1,5 +1,7 @@
 package at.koerb
 
+import at.koerb.alerts.AlertChoice
+import at.koerb.alerts.AlertInput
 import at.koerb.alerts.AlertMode
 import at.koerb.alerts.NotificationComposer
 import at.koerb.alerts.PriceChangeDetector
@@ -76,6 +78,35 @@ class PriceChangeDetectorTest {
         assertTrue(detector.detect(belowTarget, snap(149), snap(139)).isEmpty()) // already below
         // target also replaces "dropped" in the default mode
         assertIs<PriceEvent.TargetReached>(detector.detect(item(target = 150), snap(179), snap(150)).single())
+    }
+
+    @Test fun aMultiBuyDealCanReachTheTarget() {
+        val alarm = item(AlertMode.BELOW_TARGET, target = 100)
+        val normal = PriceSnapshot(Cents(179))
+        val deal = PriceSnapshot(Cents(179), promoText = "1+1 gratis")
+        val event = assertIs<PriceEvent.TargetReached>(detector.detect(alarm, normal, deal).single())
+        assertEquals("🎯 Vollmilch 1 l · BILLA € 0,90 je Stück ab 2 Stk. (Ziel € 1,00)", NotificationComposer.line(event))
+        assertTrue(detector.detect(alarm, deal, deal).isEmpty()) // said once
+        assertTrue(detector.detect(alarm, deal, normal).isEmpty())
+        val single = assertIs<PriceEvent.TargetReached>(detector.detect(alarm, normal, PriceSnapshot(Cents(99), promoText = "1+1 gratis")).single())
+        assertNull(single.deal) // the single price is enough
+    }
+
+    @Test fun backAtTheTargetPrice() {
+        val alarm = item(AlertMode.BELOW_TARGET, target = 150)
+        assertIs<PriceEvent.TargetReached>(detector.detect(alarm, snap(179, available = false), snap(149)).single())
+        assertTrue(detector.detect(alarm, snap(179, available = false), snap(159)).isEmpty())
+    }
+
+    @Test fun alarmInput() {
+        val prices = mapOf("1,49" to 149L, "1.5" to 150L, " € 2 " to 200L, "0,99 €" to 99L, "12" to 1200L)
+        prices.forEach { (text, cents) -> assertEquals(Cents(cents), AlertInput.parsePrice(text), text) }
+        listOf("", "abc", "0", "0,00", "-1", "1,499", "1,4,9", "12345", "5 Stück").forEach { assertNull(AlertInput.parsePrice(it), it) }
+
+        assertEquals(AlertChoice(AlertMode.BELOW_TARGET, Cents(149)), AlertInput.choice("1,49", AlertMode.BELOW_TARGET))
+        assertEquals(AlertChoice(AlertMode.DROPS_ONLY, null), AlertInput.choice(" ", AlertMode.DROPS_ONLY))
+        assertEquals(AlertChoice(AlertMode.ANY_CHANGE, null), AlertInput.choice("", AlertMode.BELOW_TARGET)) // would never report anything
+        assertNull(AlertInput.choice("abc", AlertMode.ANY_CHANGE))
     }
 
     @Test fun unavailableNeedsTwoMisses() {

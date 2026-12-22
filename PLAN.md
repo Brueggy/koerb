@@ -59,7 +59,7 @@ Assumptions I made. Change them if they're wrong:
 - Hofer's API answered 403 (Akamai) to every request from the Mac that day, but works from the phone. Not worked around.
 - The daily refresh ran on the phone every morning. Without the exact-alarm permission Android may run it up to an hour after 07:15 (07:22 that day).
 
-**22.12.2026, after 0.3.1 (not released, not yet tried on a phone):** six fixes from that phone test.
+**22.12.2026, after 0.3.1 (not released, not yet tried on a phone), round 1:** six fixes from that phone test.
 - Search, results, scroll position and an open comparison survive tab changes, rotation and leaving the app (`ui/ScreenModels.kt`, kept by `AppContainer`). Changing the Bundesland or store clears them.
 - The back gesture goes from a comparison to the results, and from Korb / Einstellungen to Suche.
 - Light and dark theme follow the phone; status bar icons match (they were white on white).
@@ -67,7 +67,14 @@ Assumptions I made. Change them if they're wrong:
 - `CachedSource` reuses search answers for 10 minutes and pauses a chain for 5–60 minutes after 401/403/429 (dm answered 429 once during the test). Price checks always ask the shop, and stop at the first refusal.
 - Korb shows which chains didn't answer the last check and how old their prices are.
 
-**Ideas for later:** round 2: target price ("sag mir, wenn es unter € X kostet"; the logic exists, the button doesn't), quantities in the basket, undo after removing, product pictures and shop links. Round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
+**Round 2 (22.12.2026, not released, not yet tried on a phone):**
+- **Price alarm** per product, with what else to report (every change, only drops, nothing). `AlertInput` checks the input.
+- **Quantities** (1–99, database version 3: `basket_items.count`). `MultiBuy.total` is exact: 1+1 and "2 um € 3" only cover full sets, "ab 2 Stk je" covers every piece. The basket comparison ranks by what the wanted quantities cost, and mentions when more pieces would be cheaper. Until 0.3.1 it ranked by the deal's price per item even for a single piece. Changing a quantity re-uses the comparison without asking the shops.
+- **Undo** after removing, with quantity and alarm.
+- **Pictures** (Coil, `createImageClient`: two at a time per server, an hour's pause after a refusal) and **"Zum Shop"** links. The links are built from the shops' own data but haven't been opened on a phone; MPREIS has none.
+- Checked without a phone: the screens were drawn on the Mac (Compose desktop, made-up shop answers) in light, dark, and narrow with 130 % text, and a version 2 database was upgraded with everything kept.
+
+**Ideas for later:** round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
 
 **Next release:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
@@ -140,10 +147,10 @@ What gets reported for each basket item (comparing the last known price with the
 |---|---|
 | Price dropped ↓ | Modes *any* and *only drops* |
 | Price rose ↑ | Mode *any* only |
-| Target price reached 🎯 | When the price crosses the target; replaces "dropped" |
+| Target price reached 🎯 | When the price crosses the target, or the product comes back at that price; replaces "dropped" / "available again". A multi-buy deal counts with its price per item, and the text says from how many pieces |
 | No longer available / available again | Mode *any* only. "Unavailable" needs **2 misses in a row** |
 
-The tracked price is what one unit costs **without conditions**. Conditional offers (ab 2 Stück, jö-Bonus, Pickerl) are shown as text and never used as the price.
+The tracked price is what one unit costs **without conditions**. Conditional offers (ab 2 Stück, jö-Bonus, Pickerl) are shown as text and never used as the price. Only comparisons, quantities in the basket and the price alarm count multi-buy deals.
 
 Notifications:
 - **One bundled notification per run**, e.g. "3 Preisänderungen in deinem Korb" with lines like "↓ Vollmilch 1 l · BILLA € 1,59 (vorher € 1,79)". Tapping it opens the app.

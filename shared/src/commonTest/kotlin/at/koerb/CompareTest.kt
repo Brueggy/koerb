@@ -292,10 +292,10 @@ class CompareTest {
         assertEquals(MultiBuy(2, Cents(249)), deal("ab 2 Stk je € 2,49 bis 23.12.", 379)) // PENNY
         assertEquals(MultiBuy(2, Cents(75)), deal("ab 2 Stk. je € 0,75", 89)) // MPREIS
         assertEquals(MultiBuy(2, Cents(399)), deal("Mengenvorteil ab 2 Stk. je € 3,99", 489)) // SPAR
-        assertEquals(MultiBuy(2, Cents(100)), deal("1+1 gratis", 199))
-        assertEquals(MultiBuy(3, Cents(133)), deal("2+1", 199))
-        assertEquals(MultiBuy(4, Cents(100)), deal("2+2 Gratis", 199))
-        assertEquals(MultiBuy(2, Cents(150)), deal("2 um € 3,00", 199))
+        assertEquals(MultiBuy(2, Cents(100), setPrice = Cents(199)), deal("1+1 gratis", 199))
+        assertEquals(MultiBuy(3, Cents(133), setPrice = Cents(398)), deal("2+1", 199))
+        assertEquals(MultiBuy(4, Cents(100), setPrice = Cents(398)), deal("2+2 Gratis", 199))
+        assertEquals(MultiBuy(2, Cents(150), setPrice = Cents(300)), deal("2 um € 3,00", 199))
         assertNull(deal("-24 % bis 23.12.", 249))
         assertNull(deal("Aktion", 249))
         assertNull(deal("Coca-Cola 0,5+1", 249)) // not a deal: no lone digits around the plus
@@ -308,9 +308,51 @@ class CompareTest {
         assertEquals(Chain.SPAR, compared.cheapest?.chain)
         assertEquals(Cents(150), spar.bestItemPrice)
 
-        val basket = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.SPAR))
-        assertEquals(Chain.SPAR, basket.cheapestComplete?.chain) // with the deal
-        assertEquals(Chain.BILLA, basket.cheapestCompleteSingle?.chain) // buying just one
+        // in the basket the quantity decides: one bottle is cheaper at Billa, two are at Spar
+        val one = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.SPAR))
+        assertEquals(Chain.BILLA, one.cheapestComplete?.chain)
+        assertEquals(Chain.SPAR, one.cheapestCompleteWithDeals?.chain)
+        assertEquals("🏆 BILLA: ${Cents(165).format()} für das Produkt", one.verdict().headline)
+        assertEquals(
+            listOf("Noch günstiger mit mehr Stück: SPAR, umgerechnet ${Cents(150).format()} für deine Menge (Coca-Cola Zero 2 Stk. je ${Cents(150).format()})"),
+            one.verdict().notes,
+        )
+        val two = one.withCounts(mapOf("BILLA:Coca Cola Zero" to 2, billa.product.key.asString() to 2))
+        assertEquals("🏆 SPAR: ${Cents(300).format()} für 2 Stück", two.verdict().headline)
+        assertEquals(listOf("Mengenaktionen sind eingerechnet, ohne sie: ${Cents(398).format()}"), two.verdict().notes)
+    }
+
+    @Test fun dealTotalsForAnyQuantity() {
+        fun totals(text: String, cents: Long) = (1..5).map { MultiBuy.parse(text, Cents(cents))!!.total(it, Cents(cents)).value }
+        assertEquals(listOf(199L, 199, 398, 398, 597), totals("1+1 gratis", 199)) // only full pairs
+        assertEquals(listOf(199L, 398, 398, 597, 796), totals("2+1", 199)) // 3 for exactly 2 × € 1,99, not 3 × the rounded € 1,33
+        assertEquals(listOf(199L, 300, 499, 600, 799), totals("2 um € 3,00", 199))
+        assertEquals(listOf(379L, 498, 747, 996, 1245), totals("ab 2 Stk je € 2,49", 379)) // every one from the second on
+    }
+
+    @Test fun quantitiesOfAnotherPackSize() {
+        val bottle = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165)
+        val can = offer(Chain.HOFER, "Coca-Cola Zero", "Coca-Cola", 250.0, 89).copy(promoText = "ab 4 Stk je € 0,69")
+        val match = SameProductMatch(can, sameGtin = false, sameSize = false, certain = true, referenceQuantity = bottle.product.quantity)
+        assertEquals(Cents(178), match.costFor(1)) // 2 cans: the deal needs 4
+        assertEquals(Cents(276), match.costFor(2)) // 4 cans
+        assertEquals(Cents(356), match.regularCostFor(2))
+        assertEquals(Cents(138), match.dealCostFor(1))
+        val big = offer(Chain.SPAR, "Coca-Cola Zero", "Coca-Cola", 1500.0, 240)
+        val half = SameProductMatch(big, sameGtin = false, sameSize = false, certain = true, referenceQuantity = bottle.product.quantity)
+        assertEquals(listOf(80L, 160, 240, 320), (1..4).map { half.costFor(it).value }) // by amount, not by whole bottles
+    }
+
+    @Test fun verdictCountsPieces() {
+        val milk = offer(Chain.BILLA, "Milch", "NÖM", 1000.0, 150)
+        val butter = offer(Chain.BILLA, "Butter", "NÖM", 250.0, 250)
+        val result = basket(
+            milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(offer(Chain.SPAR, "Milch", "NÖM", 1000.0, 140))),
+            butter to mapOf(Chain.BILLA to match(butter), Chain.SPAR to match(offer(Chain.SPAR, "Butter", "NÖM", 250.0, 290))),
+        )
+        assertEquals("🏆 BILLA: ${Cents(400).format()} für alle 2 Produkte", result.verdict().headline)
+        val sixMilk = result.withCounts(mapOf(milk.product.key.asString() to 6))
+        assertEquals("🏆 SPAR: ${Cents(6 * 140 + 290).format()} für alle 2 Produkte (7 Stück)", sixMilk.verdict().headline)
     }
 
     @Test fun dmSizeBeforeExtraWords() {

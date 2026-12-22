@@ -3,6 +3,7 @@ package at.koerb.alerts
 import at.koerb.history.Period
 import at.koerb.model.Cents
 import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
 
 /** Per basket item: what the user wants to hear about. */
 enum class AlertMode {
@@ -22,7 +23,12 @@ data class PriceSnapshot(
     val regularPrice: Cents? = null,
     val promoText: String? = null,
     val available: Boolean = true,
-)
+) {
+    val multiBuy: MultiBuy? get() = MultiBuy.parse(promoText, price)
+
+    /** Per item with the multi-buy deal, if there is one. Only the price alarm counts deals; drops and rises don't. */
+    val bestItemPrice: Cents get() = multiBuy?.pricePerItem ?: price
+}
 
 data class WatchedItem(
     val productKey: String,
@@ -44,7 +50,14 @@ sealed interface PriceEvent {
         val newLow: Period? = null,
     ) : PriceEvent
     data class Rose(override val item: WatchedItem, val old: Cents, val new: Cents) : PriceEvent
-    data class TargetReached(override val item: WatchedItem, val new: Cents, val target: Cents) : PriceEvent
+    data class TargetReached(
+        override val item: WatchedItem,
+        /** Per item. */
+        val new: Cents,
+        val target: Cents,
+        /** Set when only this multi-buy deal reaches the target, not the single price. */
+        val deal: MultiBuy? = null,
+    ) : PriceEvent
     data class Unavailable(override val item: WatchedItem) : PriceEvent
     data class BackAvailable(override val item: WatchedItem, val new: Cents) : PriceEvent
 }
@@ -71,17 +84,24 @@ class PriceChangeDetector(private val missesBeforeUnavailable: Int = 2) {
         if (!current.available) {
             return if (wantsAvailability && previous.available) listOf(PriceEvent.Unavailable(item)) else emptyList()
         }
+        val target = item.targetPrice
+        fun reached(snapshot: PriceSnapshot) = target != null && snapshot.bestItemPrice <= target
+        val targetEvent = if (target != null && reached(current)) {
+            PriceEvent.TargetReached(item, current.bestItemPrice, target, current.multiBuy.takeIf { current.price > target })
+        } else {
+            null
+        }
+
         if (!previous.available) {
+            if (targetEvent != null) return listOf(targetEvent) // back, and cheap enough
             return if (wantsAvailability) listOf(PriceEvent.BackAvailable(item, current.price)) else emptyList()
         }
 
         val old = previous.price
         val new = current.price
-        val target = item.targetPrice
-        val crossedTarget = target != null && new <= target && old > target
 
         return when {
-            crossedTarget -> listOf(PriceEvent.TargetReached(item, new, target!!))
+            targetEvent != null && !reached(previous) -> listOf(targetEvent)
             item.mode == AlertMode.BELOW_TARGET -> emptyList()
             new < old -> listOf(PriceEvent.Dropped(item, old, new, current.promoText))
             new > old && item.mode == AlertMode.ANY_CHANGE -> listOf(PriceEvent.Rose(item, old, new))

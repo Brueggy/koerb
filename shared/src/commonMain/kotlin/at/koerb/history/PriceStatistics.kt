@@ -145,6 +145,8 @@ data class BasketStats(
     val currentTotal: Cents?,
     val items: Int,
     val periods: List<BasketPeriodStats>,
+    /** Items times their quantities. */
+    val pieces: Int = items,
 ) {
     operator fun get(period: Period): BasketPeriodStats? = periods.firstOrNull { it.period == period }
 
@@ -157,21 +159,25 @@ data class BasketStats(
  * The same comparison for a basket of goods, like a small price index: for each period the basket is
  * compared only over the items that already had a price back then, so adding a product doesn't look like
  * a price rise. The basket's lowest total is the minimum of that fixed set's sum over the period.
+ * Every sum uses today's quantities, then and now, so changing a quantity doesn't look like a price change either.
  */
 object BasketStatistics {
 
     fun compute(
         histories: Map<String, List<PricePoint>>,
         now: Instant,
+        /** By product key; 1 where missing. */
+        counts: Map<String, Int> = emptyMap(),
         periods: List<Period> = Period.entries,
         zone: TimeZone = RefreshPolicy.ZONE,
     ): BasketStats {
+        fun count(key: String) = counts[key] ?: 1
         val sorted = histories.mapValues { (_, points) -> points.filter { it.at <= now }.sortedBy { it.at } }
             .filterValues { it.isNotEmpty() }
         if (sorted.isEmpty()) return BasketStats.EMPTY
 
         val purchasableNow = sorted.filterValues { it.last().available && it.last().known }
-        val currentTotal = purchasableNow.values.takeIf { it.isNotEmpty() }?.let { lists -> Cents(lists.sumOf { it.last().price.value }) }
+        val currentTotal = purchasableNow.takeIf { it.isNotEmpty() }?.let { items -> Cents(items.entries.sumOf { (key, points) -> points.last().price.value * count(key) }) }
 
         val stats = periods.map { period ->
             val start = period.startBefore(now, zone)
@@ -185,7 +191,7 @@ object BasketStatistics {
             // evaluate the fixed set's total at the start and after every change inside the period;
             // an item that was briefly unavailable keeps its last price (unavailable rows carry it)
             val times = (listOf(start) + comparable.values.flatten().map { it.at }.filter { it > start }).distinct().sorted()
-            val totals = times.map { t -> comparable.values.sumOf { points -> points.last { it.at <= t }.price.value } }
+            val totals = times.map { t -> comparable.entries.sumOf { (key, points) -> points.last { it.at <= t }.price.value * count(key) } }
             val totalNow = totals.last()
             BasketPeriodStats(
                 period = period,
@@ -197,7 +203,7 @@ object BasketStatistics {
                 isNewLow = totals.size > 1 && totalNow < totals.dropLast(1).min(),
             )
         }
-        return BasketStats(currentTotal = currentTotal, items = sorted.size, periods = stats)
+        return BasketStats(currentTotal = currentTotal, items = sorted.size, periods = stats, pieces = sorted.keys.sumOf(::count))
     }
 }
 

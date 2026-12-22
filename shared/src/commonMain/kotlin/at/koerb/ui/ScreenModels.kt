@@ -123,12 +123,16 @@ internal class BasketCompareModel(
     private var state by mutableStateOf<BasketCompareState>(BasketCompareState.None)
     private var job: Job? = null
 
-    /** The result only counts for the basket it was made for: after adding or removing a product it's gone. */
+    /**
+     * The result only counts for the products it was made for: after adding or removing one it's gone. Other
+     * quantities are worked out from the same shop answers.
+     */
     fun stateFor(rows: List<BasketRow>): BasketCompareState {
         val s = state
         if (s !is BasketCompareState.Done) return s
         val priced = rows.filter { it.priceCents != null }.mapTo(HashSet()) { it.productKey }
-        return if (s.comparison.items.mapTo(HashSet()) { it.key.asString() } == priced) s else BasketCompareState.None
+        if (s.comparison.items.mapTo(HashSet()) { it.key.asString() } != priced) return BasketCompareState.None
+        return BasketCompareState.Done(s.comparison.withCounts(rows.associate { it.productKey to it.count }))
     }
 
     fun start(items: Int) {

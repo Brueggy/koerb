@@ -1,5 +1,6 @@
 package at.koerb.data
 
+import at.koerb.alerts.AlertChoice
 import at.koerb.alerts.AlertMode
 import at.koerb.alerts.PriceSnapshot
 import at.koerb.alerts.WatchedItem
@@ -18,6 +19,7 @@ import at.koerb.model.BaseUnit
 import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
 import at.koerb.model.Offer
 import at.koerb.model.PriceScope
 import at.koerb.model.Product
@@ -53,6 +55,19 @@ data class RefreshProblems(val since: Instant, val byChain: Map<String, String>)
     fun reasonFor(row: BasketRow): String? =
         byChain[row.chain]?.takeIf { (row.lastSeenAtEpochMs ?: 0) < since.toEpochMilliseconds() }
 }
+
+val BasketRow.multiBuy: MultiBuy? get() = priceCents?.let { MultiBuy.parse(promoText, Cents(it)) }
+
+/** What the row's quantity costs, with a multi-buy deal as far as that many items reach it. */
+val BasketRow.lineTotal: Cents? get() = priceCents?.let { multiBuy?.total(count, Cents(it)) ?: Cents(it * count) }
+
+/** The price alarm's target is met right now, by the single price or by a multi-buy deal's price per item. */
+val BasketRow.targetReached: Boolean
+    get() {
+        val target = targetPriceCents ?: return false
+        val price = priceCents ?: return false
+        return available != false && (multiBuy?.pricePerItem?.value ?: price) <= target
+    }
 
 /** Imported history of one product: how it was matched and which days the archive covers. */
 data class HistorySource(val kind: MatchKind, val archiveName: String, val from: LocalDate, val until: LocalDate?)
@@ -144,22 +159,28 @@ class KoerbRepository(
 
     // --- basket ---
 
-    suspend fun addToBasket(offer: Offer, mode: AlertMode = AlertMode.ANY_CHANGE, targetPrice: Cents? = null) {
+    /** Adds one of the product. If it's in the basket already, its quantity and alarm stay as they are. */
+    suspend fun addToBasket(offer: Offer) {
         recordObservation(offer)
         val key = offer.product.key.asString()
-        val existing = dao.basketItem(key)
+        if (dao.basketItem(key) != null) return dao.setBasketMissCount(key, 0)
         dao.upsertBasketItem(
-            BasketItemEntity(
-                productKey = key,
-                addedAtEpochMs = existing?.addedAtEpochMs ?: clock.now().toEpochMilliseconds(),
-                alertMode = mode.name,
-                targetPriceCents = targetPrice?.value,
-                missCount = 0,
-            ),
+            BasketItemEntity(key, clock.now().toEpochMilliseconds(), AlertMode.ANY_CHANGE.name, targetPriceCents = null, missCount = 0),
         )
     }
 
-    suspend fun removeFromBasket(productKey: String) = dao.deleteBasketItem(productKey)
+    /** Returns what was removed, for [restoreToBasket]; the product's price history stays in the database. */
+    suspend fun removeFromBasket(productKey: String): BasketItemEntity? =
+        dao.basketItem(productKey)?.also { dao.deleteBasketItem(productKey) }
+
+    /** Undoes [removeFromBasket]: same place, quantity and alarm. Does nothing if the product was added again since. */
+    suspend fun restoreToBasket(item: BasketItemEntity) {
+        if (dao.basketItem(item.productKey) == null) dao.upsertBasketItem(item)
+    }
+
+    suspend fun changeCount(productKey: String, delta: Int) = dao.changeBasketCount(productKey, delta)
+
+    suspend fun setAlert(productKey: String, choice: AlertChoice) = dao.setBasketAlert(productKey, choice.mode.name, choice.target?.value)
 
     fun observeBasket(): Flow<List<BasketRow>> = dao.observeBasket()
 
@@ -173,8 +194,10 @@ class KoerbRepository(
         dao.observeBasketHistory(),
         dao.observeImportedBasketPrices(),
         dao.observeHistoryImports(),
-    ) { rows, imported, imports ->
+        dao.observeBasket(),
+    ) { rows, imported, imports, basket ->
         val now = clock.now()
+        val counts = basket.associate { it.productKey to it.count }
         val importsByKey = imports.associateBy { it.productKey }
         val importedByKey = imported.groupBy { it.productKey }
         val points = rows.groupBy { it.productKey }.mapValues { (key, itemRows) ->
@@ -182,7 +205,7 @@ class KoerbRepository(
         }
         BasketHistory(
             items = points.mapValues { (_, itemPoints) -> PriceStatistics.compute(itemPoints, now) },
-            basket = BasketStatistics.compute(points, now),
+            basket = BasketStatistics.compute(points, now, counts),
             sources = importedByKey.mapNotNull { (key, prices) ->
                 val entry = importsByKey[key] ?: return@mapNotNull null
                 val kind = entry.matchKind?.let { k -> MatchKind.entries.firstOrNull { it.name == k } } ?: return@mapNotNull null
@@ -190,7 +213,7 @@ class KoerbRepository(
                 key to HistorySource(kind, entry.archiveName.orEmpty(), LocalDate.fromEpochDays(from), entry.coverageEndEpochDay?.let(LocalDate::fromEpochDays))
             }.toMap(),
             byChain = points.entries.groupBy { it.key.substringBefore(':') }
-                .mapValues { (_, entries) -> BasketStatistics.compute(entries.associate { it.key to it.value }, now) },
+                .mapValues { (_, entries) -> BasketStatistics.compute(entries.associate { it.key to it.value }, now, counts) },
         )
     }
 
@@ -304,10 +327,7 @@ class KoerbRepository(
         BasketEntry(item, product, dao.latestObservation(item.productKey))
     }
 
-    suspend fun setMissCount(productKey: String, missCount: Int) {
-        val item = dao.basketItem(productKey) ?: return
-        if (item.missCount != missCount) dao.upsertBasketItem(item.copy(missCount = missCount))
-    }
+    suspend fun setMissCount(productKey: String, missCount: Int) = dao.setBasketMissCount(productKey, missCount)
 
     // --- observations ---
 

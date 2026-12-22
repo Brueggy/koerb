@@ -44,4 +44,7 @@ data class Offer(
     /** What one item costs when you take the multi-buy deal; [price] without one. */
     val bestItemPrice: Cents get() = multiBuy?.pricePerItem ?: price
     val bestUnitPrice: UnitPrice? get() = product.quantity?.unitPrice(bestItemPrice)
+
+    /** What [count] items cost, with the multi-buy deal as far as that many items reach it. */
+    fun totalFor(count: Int): Cents = multiBuy?.total(count, price) ?: Cents(price.value * count)
 }

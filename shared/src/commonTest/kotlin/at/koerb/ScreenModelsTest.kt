@@ -95,7 +95,8 @@ class ScreenModelsTest {
     }
 
     @Test fun basketResultOnlyCountsForTheSameBasket() = runTest {
-        val model = BasketCompareModel(this, { listOf(milk) }) { offers, _ -> BasketComparison(offers.map { it.product }, emptyList()) }
+        var requests = 0
+        val model = BasketCompareModel(this, { listOf(milk) }) { offers, _ -> requests++; BasketComparison(offers.map { it.product }, emptyList()) }
         fun row(key: String, cents: Long? = 132) = BasketRow(key, "x", "BILLA", null, null, "ANY_CHANGE", null, cents, null, null, true, null, null)
         model.start(1)
         assertEquals(BasketCompareState.Running(0, 1), model.stateFor(listOf(row("BILLA:1"))))
@@ -103,5 +104,8 @@ class ScreenModelsTest {
         assertIs<BasketCompareState.Done>(model.stateFor(listOf(row("BILLA:1"))))
         assertIs<BasketCompareState.Done>(model.stateFor(listOf(row("BILLA:1"), row("SPAR:2", cents = null)))) // never priced: wasn't compared
         assertEquals(BasketCompareState.None, model.stateFor(listOf(row("BILLA:1"), row("SPAR:2"))))
+        val six = assertIs<BasketCompareState.Done>(model.stateFor(listOf(row("BILLA:1").copy(count = 6))))
+        assertEquals(6, six.comparison.pieces) // another quantity needs no new requests
+        assertEquals(1, requests)
     }
 }

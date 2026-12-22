@@ -29,6 +29,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,22 +53,21 @@ import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
 import at.koerb.PlatformActions
 import at.koerb.data.BasketHistory
-import at.koerb.data.BasketRow
-import at.koerb.data.HistorySource
+import at.koerb.data.lineTotal
 import at.koerb.history.BasketStats
-import at.koerb.history.PriceStats
 import at.koerb.data.KoerbRepository
-import at.koerb.model.BaseUnit
 import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
-import at.koerb.model.PriceScope
-import at.koerb.model.Quantity
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.RefreshPolicy
 import at.koerb.scan.Match
 import at.koerb.scan.ScanComparison
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.network.ktor3.KtorNetworkFetcherFactory
+import coil3.request.crossfade
 import kotlinx.coroutines.launch
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
@@ -80,10 +83,28 @@ private enum class Tab(val label: String, val icon: String) {
 
 @Composable
 fun App(container: AppContainer, platform: PlatformActions) {
+    setSingletonImageLoaderFactory { context ->
+        ImageLoader.Builder(context)
+            .components { add(KtorNetworkFetcherFactory(httpClient = { container.imageClient })) }
+            .crossfade(true)
+            .build()
+    }
     KoerbTheme {
         var tab by rememberSaveable { mutableStateOf(Tab.SEARCH) }
         platform.BackHandler(enabled = tab != Tab.SEARCH) { tab = Tab.SEARCH }
+        val scope = rememberCoroutineScope()
+        val snackbar = remember { SnackbarHostState() }
+        // up here, so that "Rückgängig" stays while the user switches tabs
+        val remove: (String, String) -> Unit = { productKey, name ->
+            scope.launch {
+                val removed = container.repository.removeFromBasket(productKey) ?: return@launch
+                snackbar.currentSnackbarData?.dismiss()
+                val answer = snackbar.showSnackbar("Aus dem Korb: $name", actionLabel = "Rückgängig", duration = SnackbarDuration.Long)
+                if (answer == SnackbarResult.ActionPerformed) container.repository.restoreToBasket(removed)
+            }
+        }
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 NavigationBar {
                     Tab.entries.forEach { t ->
@@ -99,8 +120,8 @@ fun App(container: AppContainer, platform: PlatformActions) {
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (tab) {
-                    Tab.SEARCH -> SearchScreen(container, platform)
-                    Tab.BASKET -> BasketScreen(container, platform)
+                    Tab.SEARCH -> SearchScreen(container, platform, remove)
+                    Tab.BASKET -> BasketScreen(container, platform, remove)
                     Tab.SETTINGS -> SettingsScreen(container, platform)
                 }
             }
@@ -111,7 +132,7 @@ fun App(container: AppContainer, platform: PlatformActions) {
 // ---------------------------------------------------------------- Suche + Scan
 
 @Composable
-private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
+private fun SearchScreen(container: AppContainer, platform: PlatformActions, onRemove: (productKey: String, name: String) -> Unit) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val model = container.searchModel
@@ -121,12 +142,12 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
     platform.BackHandler(enabled = model.canGoBack, onBack = model::back)
 
     val toggleBasket: (Offer) -> Unit = { offer ->
-        scope.launch {
-            val key = offer.product.key.asString()
-            if (key in inBasket) {
-                container.repository.removeFromBasket(key)
-                message = "Aus dem Korb: ${offer.product.name}"
-            } else {
+        val key = offer.product.key.asString()
+        if (key in inBasket) {
+            message = null
+            onRemove(key, offer.product.name)
+        } else {
+            scope.launch {
                 container.repository.addToBasket(offer)
                 message = "Im Korb: ${offer.product.name}"
                 platform.requestHistoryImport()
@@ -246,6 +267,7 @@ internal fun OfferCard(
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).let { if (onCompare != null) it.clickable { onCompare(offer) } else it }) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            ProductImage(offer.product.imageUrl)
             Column(Modifier.weight(1f)) {
                 Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -274,7 +296,7 @@ internal fun OfferCard(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onCompare != null) TextButton(onClick = { onCompare(offer) }) { Text("Preise vergleichen") }
+            if (onCompare != null) TextButton(onClick = { onCompare(offer) }) { Text("Preise vergleichen") } else ShopLink(offer.product.webUrl)
             Spacer(Modifier.weight(1f))
             if (onToggleBasket != null) {
                 TextButton(onClick = { onToggleBasket(offer) }) { Text(if (inBasket) "✓ Im Korb" else "+ Korb") }
@@ -287,7 +309,7 @@ internal fun OfferCard(
 // ---------------------------------------------------------------- Korb
 
 @Composable
-private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
+private fun BasketScreen(container: AppContainer, platform: PlatformActions, onRemove: (productKey: String, name: String) -> Unit) {
     val scope = rememberCoroutineScope()
     val rows by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
     val lastRefresh by remember { container.repository.observeLastSuccessfulRefresh() }.collectAsState(initial = null)
@@ -298,6 +320,17 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
     val listState = rememberLazyListState()
     // the result is the first card: show its beginning, not wherever the list was
     LaunchedEffect(compareState is BasketCompareState.Done) { if (compareState is BasketCompareState.Done) listState.scrollToItem(0) }
+    var alertFor by rememberSaveable { mutableStateOf<String?>(null) }
+    rows.firstOrNull { it.productKey == alertFor }?.let { row ->
+        PriceAlertDialog(
+            row,
+            onSave = { choice ->
+                scope.launch { container.repository.setAlert(row.productKey, choice) }
+                alertFor = null
+            },
+            onDismiss = { alertFor = null },
+        )
+    }
     var chosenChain by remember { mutableStateOf<String?>(null) }
     val chainCounts = remember(rows) { rows.groupingBy { it.chain }.eachCount() }
     // back to the whole basket when the chosen chain's last item is gone
@@ -320,7 +353,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
         } else {
             val totals = rows.filter { it.priceCents != null && it.available != false }
                 .groupBy { it.chain }
-                .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.priceCents!! }).format()} (${items.size})" }
+                .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.lineTotal!!.value }).format()} (${items.size})" }
             Text("Summe je Kette: " + totals.joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             OutlinedButton(
                 onClick = { compareModel.start(rows.size) },
@@ -349,7 +382,12 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
             if (unchecked.isNotEmpty()) item(key = "refresh-problems") { RefreshProblemsCard(unchecked) }
             if (rows.isNotEmpty()) {
                 item(key = "basket-summary") {
-                    if (filter == null) BasketSummaryCard(history.basket) else BasketSummaryCard(history.byChain[filter] ?: BasketStats.EMPTY, title = chainName(filter))
+                    val withDeals = Cents(visibleRows.filter { it.available != false }.sumOf { it.lineTotal?.value ?: 0 })
+                    if (filter == null) {
+                        BasketSummaryCard(history.basket, withDeals)
+                    } else {
+                        BasketSummaryCard(history.byChain[filter] ?: BasketStats.EMPTY, withDeals, title = chainName(filter))
+                    }
                 }
             }
             items(visibleRows, key = { it.productKey }) { row ->
@@ -358,7 +396,9 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                     stats = history.items[row.productKey],
                     source = history.sources[row.productKey],
                     outdated = problems?.reasonFor(row) != null,
-                    onRemove = { scope.launch { container.repository.removeFromBasket(row.productKey) } },
+                    onCount = { delta -> scope.launch { container.repository.changeCount(row.productKey, delta) } },
+                    onAlert = { alertFor = row.productKey },
+                    onRemove = { onRemove(row.productKey, row.name) },
                 )
             }
         }
@@ -374,39 +414,6 @@ private fun RefreshProblemsCard(reasons: Map<String, String>) {
             Text("⚠ Nicht alle Preise sind aktuell", style = MaterialTheme.typography.titleSmall)
             reasons.forEach { (chain, reason) -> Text("$chain: $reason", style = MaterialTheme.typography.bodySmall) }
             Text("Diese Produkte zeigen noch den letzten bekannten Preis.", style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun BasketRowCard(row: BasketRow, stats: PriceStats?, source: HistorySource?, outdated: Boolean, onRemove: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(row.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val quantity = row.quantityAmount?.let { amount ->
-                        row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)).label() }.getOrNull() }
-                    }
-                    Text(
-                        listOfNotNull(chainName(row.chain), quantity, row.scope?.let { PriceScope.parse(it).label() }).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    row.promoText?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-                    if (row.available == false) Text("derzeit nicht verfügbar", style = MaterialTheme.typography.bodySmall)
-                    if (outdated) {
-                        val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
-                        Text("Preis vom $seen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(row.priceCents?.let { Cents(it).format() } ?: "–", style = MaterialTheme.typography.titleMedium)
-                    row.regularPriceCents?.let { Text("statt ${Cents(it).format()}", style = MaterialTheme.typography.bodySmall) }
-                    TextButton(onClick = onRemove) { Text("Entfernen") }
-                }
-            }
-            stats?.let { ItemHistory(it) }
-            source?.let { HistorySourceNote(it) }
         }
     }
 }
@@ -473,7 +480,7 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
 
 // ---------------------------------------------------------------- helpers
 
-private fun chainName(chain: String): String = runCatching { Chain.valueOf(chain).displayName }.getOrDefault(chain)
+internal fun chainName(chain: String): String = runCatching { Chain.valueOf(chain).displayName }.getOrDefault(chain)
 
 fun formatLocal(instant: Instant): String {
     val t = instant.toLocalDateTime(RefreshPolicy.ZONE)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.ceil
 
 /** Another chain's offer for the same product. */
 data class SameProductMatch(
@@ -25,18 +26,34 @@ data class SameProductMatch(
     val referenceQuantity: Quantity? = null,
 ) {
     /** The single price, converted to the reference's amount when the pack size differs. */
-    val comparablePrice: Cents get() = convert(offer.price)
+    val comparablePrice: Cents get() = regularCostFor(1)
 
     /** Same with the multi-buy deal. */
-    val comparableItemPrice: Cents get() = convert(offer.bestItemPrice)
+    val comparableItemPrice: Cents get() = scaled(1) { Cents(offer.bestItemPrice.value * it) }
+
+    /** What [count] of the reference cost here, with a multi-buy deal as far as that many items reach it. */
+    fun costFor(count: Int): Cents = scaled(count, offer::totalFor)
+
+    /** Without any multi-buy deal. */
+    fun regularCostFor(count: Int): Cents = scaled(count) { Cents(offer.price.value * it) }
+
+    /** At the deal's price per item, even if [count] items don't reach the deal. */
+    fun dealCostFor(count: Int): Cents = minOf(costFor(count), scaled(count) { Cents(offer.bestItemPrice.value * it) })
 
     /** True when [comparablePrice] isn't what the shelf says. */
     val isConverted: Boolean get() = comparablePrice != offer.price
 
-    private fun convert(price: Cents): Cents {
+    /**
+     * [total] for as many packs as [count] of the reference need. Another pack size counts by amount: two 250 ml cans
+     * for one 500 ml bottle, and half the price of a 1 l bottle.
+     */
+    private fun scaled(count: Int, total: (packs: Int) -> Cents): Cents {
+        val pack = offer.product.quantity
+        val wanted = referenceQuantity?.let { it.copy(amount = it.amount * count) }
         // same barcode = same pack, whatever the two shops write as its size
-        if (sameSize != false || sameGtin) return price
-        return referenceQuantity?.let { offer.product.quantity?.priceFor(it, price) } ?: price
+        if (sameSize != false || sameGtin || pack == null || wanted == null || pack.unit != wanted.unit || pack.amount <= 0.0) return total(count)
+        val packs = ceil(wanted.amount / pack.amount - 0.001).toInt().coerceAtLeast(1)
+        return pack.copy(amount = pack.amount * packs).priceFor(wanted, total(packs)) ?: total(count)
     }
 }
 
@@ -163,36 +180,56 @@ data class ChainBasket(
     /** Not found here, or not on sale today. */
     val missing: List<Product>,
     val error: String?,
+    /** How many the user wants, by product key; 1 where missing. */
+    val counts: Map<String, Int> = emptyMap(),
 ) {
-    /** One of each item at the normal single price; other pack sizes converted to the basket's. */
-    val total: Cents get() = Cents(found.values.sumOf { it.comparablePrice.value })
+    fun count(productKey: String): Int = counts[productKey] ?: 1
 
-    /** Per item when you take every multi-buy deal (1+1, ab 2 Stk). */
-    val dealTotal: Cents get() = Cents(found.values.sumOf { it.comparableItemPrice.value })
-    val deals: Int get() = found.values.count { it.offer.multiBuy != null }
+    /** What the basket costs here: the wanted quantities, with every multi-buy deal they reach; other pack sizes converted. */
+    val total: Cents get() = sum { match, count -> match.costFor(count) }
+
+    /** Without any multi-buy deal. */
+    val regularTotal: Cents get() = sum { match, count -> match.regularCostFor(count) }
+
+    /** The same amount if you buy enough to get every multi-buy deal (1+1, ab 2 Stk). */
+    val dealTotal: Cents get() = sum { match, count -> match.dealCostFor(count) }
+
+    /** Items whose quantity gets a multi-buy deal. */
+    val dealsUsed: Int get() = found.count { (key, match) -> match.costFor(count(key)) < match.regularCostFor(count(key)) }
+
+    /** Items that would get cheaper with a bigger quantity. */
+    val dealsOpen: List<Offer>
+        get() = found.filter { (key, match) -> match.dealCostFor(count(key)) < match.costFor(count(key)) }.values.map { it.offer }
+
+    private fun sum(cost: (SameProductMatch, Int) -> Cents) = Cents(found.entries.sumOf { (key, match) -> cost(match, count(key)).value })
 
     /** Matches the user should check, because the names differ a little. */
     val uncertain: Int get() = found.values.count { !it.certain }
 }
 
-data class BasketComparison(val items: List<Product>, val chains: List<ChainBasket>) {
+data class BasketComparison(val items: List<Product>, val chains: List<ChainBasket>, val counts: Map<String, Int> = emptyMap()) {
     /**
-     * Chains ordered by how many basket items they have, then by total with multi-buy deals, then without.
+     * Chains ordered by how many basket items they have, then by what the wanted quantities cost there.
      * Chains that miss something are ordered by unsure matches before the total: their totals cover different items.
      */
     val ranked: List<ChainBasket>
         get() = chains.filter { it.found.isNotEmpty() }.sortedWith(
             compareBy<ChainBasket> { it.missing.size }
                 .thenBy { if (it.missing.isEmpty()) 0 else it.uncertain }
-                .thenBy { it.dealTotal.value }.thenBy { it.total.value },
+                .thenBy { it.total.value }.thenBy { it.dealTotal.value },
         )
 
-    /** Cheapest chain that has every item, counting multi-buy deals, if any. */
+    /** Items times their quantities. */
+    val pieces: Int get() = items.sumOf { counts[it.key.asString()] ?: 1 }
+
+    /** The same shop answers for other quantities: no new requests needed. */
+    fun withCounts(counts: Map<String, Int>): BasketComparison = copy(chains = chains.map { it.copy(counts = counts) }, counts = counts)
+
+    /** Cheapest chain that has every item, for the wanted quantities, if any. */
     val cheapestComplete: ChainBasket? get() = ranked.firstOrNull { it.missing.isEmpty() }
 
-    /** Cheapest chain that has every item when you buy one of each (no multi-buy deals). */
-    val cheapestCompleteSingle: ChainBasket?
-        get() = chains.filter { it.found.isNotEmpty() && it.missing.isEmpty() }.minByOrNull { it.total.value }
+    /** Cheapest chain that has every item if you buy enough to get every multi-buy deal. */
+    val cheapestCompleteWithDeals: ChainBasket? get() = ranked.filter { it.missing.isEmpty() }.minByOrNull { it.dealTotal.value }
 
     companion object {
         fun of(items: List<Pair<Product, ProductComparison>>, chains: List<Chain>): BasketComparison =

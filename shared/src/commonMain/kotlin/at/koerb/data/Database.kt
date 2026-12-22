@@ -1,6 +1,7 @@
 package at.koerb.data
 
 import androidx.room.AutoMigration
+import androidx.room.ColumnInfo
 import androidx.room.ConstructedBy
 import androidx.room.Dao
 import androidx.room.Database
@@ -61,6 +62,8 @@ data class BasketItemEntity(
     val targetPriceCents: Long?,
     /** Refreshes in a row in which the shop didn't return the product. */
     val missCount: Int,
+    /** How many of it the user wants to buy (1–99). */
+    @ColumnInfo(defaultValue = "1") val count: Int = 1,
 )
 
 /** Older prices from the Heisse Preise archive; one row per price change (date = day the archive saw it). */
@@ -105,6 +108,9 @@ data class BasketRow(
     val available: Boolean?,
     val scope: String?,
     val lastSeenAtEpochMs: Long?,
+    val count: Int = 1,
+    val imageUrl: String? = null,
+    val webUrl: String? = null,
 )
 
 @Dao
@@ -149,6 +155,18 @@ interface KoerbDao {
     @Query("DELETE FROM basket_items WHERE productKey = :productKey")
     suspend fun deleteBasketItem(productKey: String)
 
+    // Single-column updates, so a running price check and the user's changes don't overwrite each other,
+    // and nothing brings back an item that was removed in the meantime.
+
+    @Query("UPDATE basket_items SET count = MIN(99, MAX(1, count + :delta)) WHERE productKey = :productKey")
+    suspend fun changeBasketCount(productKey: String, delta: Int)
+
+    @Query("UPDATE basket_items SET alertMode = :alertMode, targetPriceCents = :targetPriceCents WHERE productKey = :productKey")
+    suspend fun setBasketAlert(productKey: String, alertMode: String, targetPriceCents: Long?)
+
+    @Query("UPDATE basket_items SET missCount = :missCount WHERE productKey = :productKey")
+    suspend fun setBasketMissCount(productKey: String, missCount: Int)
+
     @Query("SELECT * FROM basket_items ORDER BY addedAtEpochMs DESC")
     suspend fun basketItems(): List<BasketItemEntity>
 
@@ -158,7 +176,8 @@ interface KoerbDao {
                p.quantityAmount AS quantityAmount, p.quantityUnit AS quantityUnit,
                b.alertMode AS alertMode, b.targetPriceCents AS targetPriceCents,
                o.priceCents AS priceCents, o.regularPriceCents AS regularPriceCents, o.promoText AS promoText,
-               o.available AS available, o.scope AS scope, o.lastSeenAtEpochMs AS lastSeenAtEpochMs
+               o.available AS available, o.scope AS scope, o.lastSeenAtEpochMs AS lastSeenAtEpochMs,
+               b.count AS count, p.imageUrl AS imageUrl, p.webUrl AS webUrl
         FROM basket_items b
         JOIN products p ON p.productKey = b.productKey
         LEFT JOIN price_observations o
@@ -224,8 +243,11 @@ interface KoerbDao {
         ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class,
         ImportedPriceEntity::class, HistoryImportEntity::class,
     ],
-    version = 2,
-    autoMigrations = [AutoMigration(from = 1, to = 2)], // 2: imported_prices, history_imports
+    version = 3,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), // imported_prices, history_imports
+        AutoMigration(from = 2, to = 3), // basket_items.count
+    ],
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)
 abstract class KoerbDatabase : RoomDatabase() {

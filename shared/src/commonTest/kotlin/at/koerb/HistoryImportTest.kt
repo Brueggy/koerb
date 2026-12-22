@@ -348,6 +348,11 @@ internal class FakeDao : KoerbDao {
     override suspend fun upsertBasketItem(item: BasketItemEntity) { basket[item.productKey] = item; changed() }
     override suspend fun basketItem(productKey: String) = basket[productKey]
     override suspend fun deleteBasketItem(productKey: String) { basket.remove(productKey); changed() }
+    private fun update(key: String, change: (BasketItemEntity) -> BasketItemEntity) { basket[key]?.let { basket[key] = change(it) }; changed() }
+    override suspend fun changeBasketCount(productKey: String, delta: Int) = update(productKey) { it.copy(count = (it.count + delta).coerceIn(1, 99)) }
+    override suspend fun setBasketAlert(productKey: String, alertMode: String, targetPriceCents: Long?) =
+        update(productKey) { it.copy(alertMode = alertMode, targetPriceCents = targetPriceCents) }
+    override suspend fun setBasketMissCount(productKey: String, missCount: Int) = update(productKey) { it.copy(missCount = missCount) }
     override suspend fun basketItems() = basket.values.sortedByDescending { it.addedAtEpochMs }
     override fun observeBasket() = watch {
         basket.values.mapNotNull { item ->
@@ -355,7 +360,7 @@ internal class FakeDao : KoerbDao {
             val o = observations.lastOrNull { it.productKey == item.productKey }
             BasketRow(
                 item.productKey, p.name, p.chain, p.quantityAmount, p.quantityUnit, item.alertMode, item.targetPriceCents,
-                o?.priceCents, o?.regularPriceCents, o?.promoText, o?.available, o?.scope, o?.lastSeenAtEpochMs,
+                o?.priceCents, o?.regularPriceCents, o?.promoText, o?.available, o?.scope, o?.lastSeenAtEpochMs, item.count, p.imageUrl, p.webUrl,
             )
         }
     }

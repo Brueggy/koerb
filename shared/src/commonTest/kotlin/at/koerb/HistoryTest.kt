@@ -121,6 +121,18 @@ class BasketStatisticsTest {
         assertNull(year.change)
     }
 
+    @Test fun quantitiesCountThenAndNow() {
+        val histories = mapOf("A" to listOf(point(30, 200), point(3, 180)), "B" to listOf(point(30, 100), point(1, 90)))
+        val stats = BasketStatistics.compute(histories, NOW, counts = mapOf("A" to 6))
+        assertEquals(Cents(6 * 180 + 90), stats.currentTotal)
+        assertEquals(2, stats.items)
+        assertEquals(7, stats.pieces)
+        val week = stats[Period.WEEK]!!
+        assertEquals(Cents(6 * 200 + 100), week.totalThen)
+        assertEquals(Cents(-130), week.change)
+        assertEquals(Cents(6 * 180 + 90), week.lowestTotal)
+    }
+
     @Test fun lowestTotalIsTheMinimumOverThePeriod() {
         // A gets cheaper, then B gets dearer: the basket was cheapest in between
         val histories = mapOf(
