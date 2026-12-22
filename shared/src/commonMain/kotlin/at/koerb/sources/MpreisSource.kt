@@ -68,8 +68,8 @@ class MpreisSource(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val reason = shopErrorText(e)
-            return products.associate { it.key to RefreshResult.Failed(reason) }
+            val failed = RefreshResult.Failed(shopErrorText(e), shopPause(e))
+            return products.associate { it.key to failed }
         }
         return products.associate { product ->
             val price = prices[product.key.chainProductId]

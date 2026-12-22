@@ -36,6 +36,7 @@ class BasketRefresher(
     private val mutex = Mutex()
 
     suspend fun refresh(): RefreshReport = mutex.withLock {
+        val startedAt = clock.now()
         val region = repository.regionContext()
         val entries = repository.basketSnapshot()
         val events = mutableListOf<PriceEvent>()
@@ -89,6 +90,7 @@ class BasketRefresher(
         }
 
         if (checked > 0 || entries.isEmpty()) repository.setLastSuccessfulRefresh(clock.now())
+        repository.setRefreshProblems(startedAt, failed)
         RefreshReport(events, checked, failed, unsupported)
     }
 }

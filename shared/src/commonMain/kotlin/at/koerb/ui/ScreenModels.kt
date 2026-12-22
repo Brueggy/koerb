@@ -1,0 +1,152 @@
+package at.koerb.ui
+
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import at.koerb.ChainSearchResult
+import at.koerb.compare.BasketComparison
+import at.koerb.compare.ProductComparison
+import at.koerb.data.BasketRow
+import at.koerb.model.Chain
+import at.koerb.model.Offer
+import at.koerb.scan.ScanComparison
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
+
+// State that must outlive its screen: switching tabs, rotating the phone or leaving the app with the back gesture
+// throws the screen away. AppContainer keeps these models for as long as the app's process lives.
+
+internal sealed interface SearchState {
+    data object Idle : SearchState
+    data object Loading : SearchState
+    data class Results(val results: List<ChainSearchResult>) : SearchState
+    data class Comparison(val comparison: ScanComparison) : SearchState
+    data class Compare(val comparison: ProductComparison) : SearchState
+    data class Failed(val message: String) : SearchState
+}
+
+/** The search tab: query, results (with their scroll position) and the comparison opened from them. */
+internal class SearchModel(
+    private val scope: CoroutineScope,
+    private val searchAll: suspend (String) -> List<ChainSearchResult>,
+    private val compareOffer: suspend (Offer) -> ProductComparison,
+    private val compareBarcode: suspend (String) -> ScanComparison,
+) {
+    var query by mutableStateOf("")
+    var state by mutableStateOf<SearchState>(SearchState.Idle)
+        private set
+    var collapsed by mutableStateOf(emptySet<Chain>())
+        private set
+    var showAll by mutableStateOf(emptySet<Chain>())
+        private set
+
+    // A new search gets a new list state and so starts at the top. Don't call scrollToItem while loading: it waits
+    // for the list to be laid out, which only happens after loading, so the search would never finish.
+    var listState by mutableStateOf(LazyListState())
+        private set
+
+    private var lastResults: SearchState.Results? = null
+    private var job: Job? = null
+
+    val canSearch: Boolean get() = query.isNotBlank() && state != SearchState.Loading
+
+    /** There is something to go back to inside the tab: from a comparison, an error or a running request. */
+    val canGoBack: Boolean get() = state != SearchState.Idle && state !is SearchState.Results
+
+    fun submit() {
+        if (!canSearch) return
+        collapsed = emptySet()
+        showAll = emptySet()
+        run {
+            SearchState.Results(searchAll(query.trim())).also {
+                lastResults = it
+                listState = LazyListState()
+            }
+        }
+    }
+
+    fun compare(offer: Offer) = run { SearchState.Compare(compareOffer(offer)) }
+
+    fun scanned(code: String) = run { SearchState.Comparison(compareBarcode(code)) }
+
+    /** To the last results, stopping whatever is loading. */
+    fun back() {
+        job?.cancel()
+        state = lastResults ?: SearchState.Idle
+    }
+
+    /** Results from another Bundesland or store don't count any more; the query stays. */
+    fun forgetResults() {
+        lastResults = null
+        back()
+    }
+
+    fun toggleCollapsed(chain: Chain) {
+        collapsed = if (chain in collapsed) collapsed - chain else collapsed + chain
+    }
+
+    fun showAll(chain: Chain) {
+        showAll = showAll + chain
+    }
+
+    private fun run(block: suspend () -> SearchState) {
+        job?.cancel()
+        state = SearchState.Loading
+        job = scope.launch {
+            state = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SearchState.Failed(e.message ?: "Fehler")
+            }
+        }
+    }
+}
+
+internal sealed interface BasketCompareState {
+    data object None : BasketCompareState
+    data class Running(val done: Int, val total: Int) : BasketCompareState
+    data class Done(val comparison: BasketComparison) : BasketCompareState
+    data class Failed(val message: String) : BasketCompareState
+}
+
+/** "Günstigsten Markt für den Korb finden" in the basket tab. */
+internal class BasketCompareModel(
+    private val scope: CoroutineScope,
+    private val basketOffers: suspend () -> List<Offer>,
+    private val compareBasket: suspend (List<Offer>, (Int, Int) -> Unit) -> BasketComparison,
+) {
+    private var state by mutableStateOf<BasketCompareState>(BasketCompareState.None)
+    private var job: Job? = null
+
+    /** The result only counts for the basket it was made for: after adding or removing a product it's gone. */
+    fun stateFor(rows: List<BasketRow>): BasketCompareState {
+        val s = state
+        if (s !is BasketCompareState.Done) return s
+        val priced = rows.filter { it.priceCents != null }.mapTo(HashSet()) { it.productKey }
+        return if (s.comparison.items.mapTo(HashSet()) { it.key.asString() } == priced) s else BasketCompareState.None
+    }
+
+    fun start(items: Int) {
+        if (state is BasketCompareState.Running) return
+        state = BasketCompareState.Running(0, items)
+        job = scope.launch {
+            state = try {
+                BasketCompareState.Done(compareBasket(basketOffers()) { done, total -> state = BasketCompareState.Running(done, total) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                BasketCompareState.Failed(e.message ?: "Fehler")
+            }
+        }
+    }
+
+    fun close() {
+        job?.cancel()
+        state = BasketCompareState.None
+    }
+}

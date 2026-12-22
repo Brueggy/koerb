@@ -12,13 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,9 +47,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
-import at.koerb.ChainSearchResult
 import at.koerb.PlatformActions
-import at.koerb.compare.ProductComparison
 import at.koerb.data.BasketHistory
 import at.koerb.data.BasketRow
 import at.koerb.data.HistorySource
@@ -80,8 +80,9 @@ private enum class Tab(val label: String, val icon: String) {
 
 @Composable
 fun App(container: AppContainer, platform: PlatformActions) {
-    MaterialTheme {
-        var tab by remember { mutableStateOf(Tab.SEARCH) }
+    KoerbTheme {
+        var tab by rememberSaveable { mutableStateOf(Tab.SEARCH) }
+        platform.BackHandler(enabled = tab != Tab.SEARCH) { tab = Tab.SEARCH }
         Scaffold(
             bottomBar = {
                 NavigationBar {
@@ -109,42 +110,16 @@ fun App(container: AppContainer, platform: PlatformActions) {
 
 // ---------------------------------------------------------------- Suche + Scan
 
-private sealed interface SearchState {
-    data object Idle : SearchState
-    data object Loading : SearchState
-    data class Results(val results: List<ChainSearchResult>) : SearchState
-    data class Comparison(val comparison: ScanComparison) : SearchState
-    data class Compare(val comparison: ProductComparison) : SearchState
-    data class Failed(val message: String) : SearchState
-}
-
 @Composable
 private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    var query by remember { mutableStateOf("") }
-    var state by remember { mutableStateOf<SearchState>(SearchState.Idle) }
+    val model = container.searchModel
     var message by remember { mutableStateOf<String?>(null) }
-    var lastResults by remember { mutableStateOf<SearchState.Results?>(null) }
-    var collapsed by remember { mutableStateOf(emptySet<Chain>()) }
-    var showAll by remember { mutableStateOf(emptySet<Chain>()) }
-    // A new search gets a new list state and so starts at the top. Don't call scrollToItem while loading: it waits
-    // for the list to be laid out, which only happens after loading, so the search would never finish.
-    var listState by remember { mutableStateOf(LazyListState()) }
     val basket by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
     val inBasket = remember(basket) { basket.mapTo(HashSet()) { it.productKey } }
+    platform.BackHandler(enabled = model.canGoBack, onBack = model::back)
 
-    fun run(block: suspend () -> SearchState) {
-        scope.launch {
-            state = SearchState.Loading
-            state = try {
-                block()
-            } catch (e: Exception) {
-                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                SearchState.Failed(e.message ?: "Fehler")
-            }
-        }
-    }
     val toggleBasket: (Offer) -> Unit = { offer ->
         scope.launch {
             val key = offer.product.key.asString()
@@ -158,27 +133,18 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             }
         }
     }
-    val canSearch = query.isNotBlank() && state != SearchState.Loading
     val submitSearch: () -> Unit = {
-        if (canSearch) {
+        if (model.canSearch) {
             focusManager.clearFocus() // closes the keyboard, which would cover half of the results
-            collapsed = emptySet()
-            showAll = emptySet()
-            run {
-                SearchState.Results(container.search.search(query.trim())).also {
-                    lastResults = it
-                    listState = LazyListState()
-                }
-            }
+            model.submit()
         }
     }
-    val compareOffer: (Offer) -> Unit = { offer -> run { SearchState.Compare(container.compare.compare(offer)) } }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
+                value = model.query,
+                onValueChange = { model.query = it },
                 modifier = Modifier.weight(1f),
                 label = { Text("Produkt suchen") },
                 singleLine = true,
@@ -188,22 +154,22 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = submitSearch,
-                enabled = canSearch,
+                enabled = model.canSearch,
             ) { Text("Suchen") }
         }
         OutlinedButton(
             onClick = {
                 scope.launch {
                     val code = platform.scanBarcode() ?: return@launch
-                    run { SearchState.Comparison(container.scanCompare.compare(code)) }
+                    model.scanned(code)
                 }
             },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            enabled = state != SearchState.Loading,
+            enabled = model.state != SearchState.Loading,
         ) { Text("📷 Barcode scannen & Preise vergleichen") }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
 
-        when (val s = state) {
+        when (val s = model.state) {
             SearchState.Idle -> Text(
                 "Suche ein Produkt oder scanne einen Barcode. Gesucht wird in allen Ketten deines Bundeslands. " +
                     "Tippe auf ein Produkt, um seinen Preis in allen Ketten zu vergleichen.",
@@ -214,25 +180,23 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             is SearchState.Results -> SearchResults(
                 s.results,
                 inBasket = inBasket,
-                collapsed = collapsed,
-                onToggleCollapsed = { chain -> collapsed = if (chain in collapsed) collapsed - chain else collapsed + chain },
-                showAll = showAll,
-                onShowAll = { chain -> showAll = showAll + chain },
-                listState = listState,
+                collapsed = model.collapsed,
+                onToggleCollapsed = model::toggleCollapsed,
+                showAll = model.showAll,
+                onShowAll = model::showAll,
+                listState = model.listState,
                 onToggleBasket = toggleBasket,
-                onCompare = compareOffer,
+                onCompare = { model.compare(it) },
             )
             is SearchState.Comparison -> ComparisonView(s.comparison, inBasket, toggleBasket)
-            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = {
-                state = lastResults ?: SearchState.Idle
-            })
+            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = model::back)
         }
     }
 }
 
 @Composable
 private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, onToggleBasket: (Offer) -> Unit) {
-    val cheapest = comparison.cheapest
+    val winner = comparison.winner
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
         item(key = "reference") {
             val ref = comparison.reference
@@ -251,7 +215,7 @@ private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, on
                     best == null -> Text("Kein passendes Produkt gefunden", style = MaterialTheme.typography.bodySmall)
                     else -> OfferCard(
                         best.offer,
-                        note = matchNote(best, chainResult === cheapest, sizeKnown = comparison.reference?.quantity != null),
+                        note = matchNote(best, chainResult === winner, sizeKnown = comparison.reference?.quantity != null),
                         inBasket = best.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                     )
@@ -328,7 +292,12 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
     val rows by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
     val lastRefresh by remember { container.repository.observeLastSuccessfulRefresh() }.collectAsState(initial = null)
     val history by remember { container.repository.observeBasketHistory() }.collectAsState(initial = BasketHistory.EMPTY)
-    var compareState by remember { mutableStateOf<BasketCompareState>(BasketCompareState.None) }
+    val problems by remember { container.repository.observeRefreshProblems() }.collectAsState(initial = null)
+    val compareModel = container.basketCompareModel
+    val compareState = compareModel.stateFor(rows)
+    val listState = rememberLazyListState()
+    // the result is the first card: show its beginning, not wherever the list was
+    LaunchedEffect(compareState is BasketCompareState.Done) { if (compareState is BasketCompareState.Done) listState.scrollToItem(0) }
     var chosenChain by remember { mutableStateOf<String?>(null) }
     val chainCounts = remember(rows) { rows.groupingBy { it.chain }.eachCount() }
     // back to the whole basket when the chosen chain's last item is gone
@@ -354,20 +323,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                 .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.priceCents!! }).format()} (${items.size})" }
             Text("Summe je Kette: " + totals.joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        compareState = BasketCompareState.Running(0, rows.size)
-                        compareState = try {
-                            val offers = container.repository.basketSnapshot().mapNotNull { it.currentOffer() }
-                            BasketCompareState.Done(
-                                container.compare.compareBasket(offers) { done, total -> compareState = BasketCompareState.Running(done, total) },
-                            )
-                        } catch (e: Exception) {
-                            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                            BasketCompareState.Failed(e.message ?: "Fehler")
-                        }
-                    }
-                },
+                onClick = { compareModel.start(rows.size) },
                 enabled = compareState !is BasketCompareState.Running,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) { Text("🏆 Günstigsten Markt für den Korb finden") }
@@ -385,10 +341,12 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (compareState != BasketCompareState.None) {
-                item(key = "basket-compare") { BasketCompareCard(compareState, onClose = { compareState = BasketCompareState.None }) }
+                item(key = "basket-compare") { BasketCompareCard(compareState, onClose = compareModel::close) }
             }
+            val unchecked = rows.mapNotNull { row -> problems?.reasonFor(row)?.let { chainName(row.chain) to it } }.toMap()
+            if (unchecked.isNotEmpty()) item(key = "refresh-problems") { RefreshProblemsCard(unchecked) }
             if (rows.isNotEmpty()) {
                 item(key = "basket-summary") {
                     if (filter == null) BasketSummaryCard(history.basket) else BasketSummaryCard(history.byChain[filter] ?: BasketStats.EMPTY, title = chainName(filter))
@@ -399,6 +357,7 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                     row,
                     stats = history.items[row.productKey],
                     source = history.sources[row.productKey],
+                    outdated = problems?.reasonFor(row) != null,
                     onRemove = { scope.launch { container.repository.removeFromBasket(row.productKey) } },
                 )
             }
@@ -406,8 +365,21 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
     }
 }
 
+/** Shops that didn't answer the last check, so their prices below may be old. */
 @Composable
-private fun BasketRowCard(row: BasketRow, stats: PriceStats?, source: HistorySource?, onRemove: () -> Unit) {
+private fun RefreshProblemsCard(reasons: Map<String, String>) {
+    val colors = MaterialTheme.colorScheme
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("⚠ Nicht alle Preise sind aktuell", style = MaterialTheme.typography.titleSmall)
+            reasons.forEach { (chain, reason) -> Text("$chain: $reason", style = MaterialTheme.typography.bodySmall) }
+            Text("Diese Produkte zeigen noch den letzten bekannten Preis.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun BasketRowCard(row: BasketRow, stats: PriceStats?, source: HistorySource?, outdated: Boolean, onRemove: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,6 +394,10 @@ private fun BasketRowCard(row: BasketRow, stats: PriceStats?, source: HistorySou
                     )
                     row.promoText?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                     if (row.available == false) Text("derzeit nicht verfügbar", style = MaterialTheme.typography.bodySmall)
+                    if (outdated) {
+                        val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
+                        Text("Preis vom $seen", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(row.priceCents?.let { Cents(it).format() } ?: "–", style = MaterialTheme.typography.titleMedium)
@@ -445,15 +421,22 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
     var billaStore by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { billaStore = container.repository.storeId(Chain.BILLA).orEmpty() }
+    fun choose(b: Bundesland) {
+        if (b == bundesland) return
+        scope.launch {
+            container.repository.setBundesland(b)
+            container.forgetResults()
+        }
+    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item { Text("Bundesland", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
         items(Bundesland.entries) { b ->
             Row(
-                Modifier.fillMaxWidth().clickable { scope.launch { container.repository.setBundesland(b) } },
+                Modifier.fillMaxWidth().clickable { choose(b) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RadioButton(selected = bundesland == b, onClick = { scope.launch { container.repository.setBundesland(b) } })
+                RadioButton(selected = bundesland == b, onClick = { choose(b) })
                 Text(b.displayName)
             }
         }
@@ -478,7 +461,7 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
-                    onClick = { scope.launch { container.repository.setStoreId(Chain.BILLA, billaStore); saved = true } },
+                    onClick = { scope.launch { container.repository.setStoreId(Chain.BILLA, billaStore); container.forgetResults(); saved = true } },
                     modifier = Modifier.padding(top = 8.dp),
                 ) { Text(if (saved) "Gespeichert" else "Speichern") }
                 Text("Filialauswahl nach Bundesland kommt in Phase 2.", style = MaterialTheme.typography.bodySmall)

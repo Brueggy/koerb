@@ -15,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
 import at.koerb.PlatformActions
@@ -34,8 +33,6 @@ import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.abs
 import kotlin.time.Instant
-
-private val Cheaper = Color(0xFF2E7D32)
 
 /** One column of the week / month / year grid. */
 private data class PeriodCell(
@@ -124,7 +121,7 @@ private fun PeriodGrid(cells: List<PeriodCell>, showPercent: Boolean) {
                     style = MaterialTheme.typography.bodySmall,
                     color = when {
                         change == null || change.value == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
-                        change.value < 0 -> Cheaper
+                        change.value < 0 -> cheaperColor
                         else -> MaterialTheme.colorScheme.error
                     },
                 )
@@ -137,7 +134,7 @@ private fun PeriodGrid(cells: List<PeriodCell>, showPercent: Boolean) {
 
 @Composable
 private fun NewLowBadge(text: String) {
-    Text("⬇ $text", style = MaterialTheme.typography.labelMedium, color = Cheaper, modifier = Modifier.padding(top = 2.dp))
+    Text("⬇ $text", style = MaterialTheme.typography.labelMedium, color = cheaperColor, modifier = Modifier.padding(top = 2.dp))
 }
 
 private fun formatPercent(percent: Int): String = when {

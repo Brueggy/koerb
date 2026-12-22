@@ -32,6 +32,7 @@ import at.koerb.compare.BasketComparison
 import at.koerb.compare.ChainBasket
 import at.koerb.compare.ChainPrice
 import at.koerb.compare.ProductComparison
+import at.koerb.compare.verdict
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import kotlinx.coroutines.launch
@@ -161,7 +162,6 @@ internal fun ProductComparisonView(
     onBack: () -> Unit,
 ) {
     val reference = comparison.reference.product
-    val cheapest = comparison.cheapest
     LazyColumn(Modifier.fillMaxSize().padding(top = 4.dp)) {
         item(key = "back") { TextButton(onClick = onBack) { Text("‹ Zurück zu den Treffern") } }
         item(key = "reference") {
@@ -188,7 +188,7 @@ internal fun ProductComparisonView(
                     match == null -> Text("Nicht gefunden", style = MaterialTheme.typography.bodySmall)
                     else -> OfferCard(
                         match.offer,
-                        note = comparisonNote(chainPrice, chainPrice === cheapest),
+                        note = comparisonNote(comparison, chainPrice),
                         inBasket = match.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                         onCompare = null,
@@ -199,24 +199,22 @@ internal fun ProductComparisonView(
     }
 }
 
-private fun comparisonNote(chainPrice: ChainPrice, cheapest: Boolean): String? {
+private fun comparisonNote(comparison: ProductComparison, chainPrice: ChainPrice): String? {
     val match = chainPrice.match ?: return null
     return listOfNotNull(
-        "★ am günstigsten".takeIf { cheapest },
-        "gleicher Barcode".takeIf { match.sameGtin },
+        when {
+            comparison.chains.count { it.match != null } == 1 -> "nur hier gefunden"
+            comparison.samePriceEverywhere -> "überall gleich teuer"
+            chainPrice.chain in comparison.winners -> "★ am günstigsten"
+            else -> null
+        },
+        "gleicher Barcode".takeIf { match.sameGtin && chainPrice.chain != comparison.reference.product.key.chain },
         "unsicher, bitte prüfen".takeIf { !match.certain },
         "andere Größe".takeIf { match.sameSize == false },
     ).joinToString(" · ").ifEmpty { null }
 }
 
 // ---------------------------------------------------------------- whole basket
-
-internal sealed interface BasketCompareState {
-    data object None : BasketCompareState
-    data class Running(val done: Int, val total: Int) : BasketCompareState
-    data class Done(val comparison: BasketComparison) : BasketCompareState
-    data class Failed(val message: String) : BasketCompareState
-}
 
 @Composable
 internal fun BasketCompareCard(state: BasketCompareState, onClose: () -> Unit) {
@@ -241,36 +239,9 @@ internal fun BasketCompareCard(state: BasketCompareState, onClose: () -> Unit) {
 @Composable
 private fun BasketCompareResult(comparison: BasketComparison) {
     val n = comparison.items.size
-    val best = comparison.cheapestComplete
-    val single = comparison.cheapestCompleteSingle
-    when {
-        best != null -> {
-            Text(
-                "🏆 ${best.chain.displayName}: ${best.dealTotal.format()} für alle $n Produkte",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            if (best.deals > 0) {
-                Text(
-                    "mit ${best.deals} Mengenaktion(en) je Stück gerechnet; je 1 Stück: ${best.total.format()}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (single != null && single.chain != best.chain) {
-                Text(
-                    "Kaufst du von allem nur 1 Stück, ist ${single.chain.displayName} günstiger: ${single.total.format()}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        comparison.ranked.isNotEmpty() -> Text(
-            "Keine Kette hat alle $n Produkte. Am meisten hat ${comparison.ranked.first().chain.displayName}.",
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        else -> Text("Kein Produkt in einer anderen Kette gefunden.", modifier = Modifier.padding(top = 4.dp))
-    }
+    val verdict = comparison.verdict()
+    Text(verdict.headline, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+    verdict.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
     Text(
         "Verglichen wird dieselbe Marke und dasselbe Produkt. Andere Packungsgrößen sind auf deine Größe umgerechnet (→). " +
             "Antippen zeigt die Produkte.",
@@ -298,6 +269,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
         Text(
             buildString {
                 append("${chain.found.size} von $items Produkten")
+                if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
                 if (chain.dealTotal != chain.total) append(" · je 1 Stück ${chain.total.format()}")
                 if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
             },

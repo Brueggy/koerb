@@ -29,6 +29,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -96,6 +98,17 @@ internal fun JsonObject.bool(vararg path: String): Boolean? = (at(*path) as? Jso
 internal fun JsonObject.firstString(vararg keys: String): String? = keys.firstNotNullOfOrNull { string(it) }
 internal fun JsonObject.firstDouble(vararg keys: String): Double? = keys.firstNotNullOfOrNull { double(it) }
 
+/** How long to leave a shop alone after [e]: only when it refused the request; its own Retry-After counts, up to an hour. */
+internal fun shopPause(e: Throwable): Duration? {
+    val response = (e as? ResponseException)?.response ?: return null
+    if (response.status.value !in setOf(401, 403, 429)) return null
+    val asked = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.seconds ?: MIN_PAUSE
+    return asked.coerceIn(MIN_PAUSE, MAX_PAUSE)
+}
+
+private val MIN_PAUSE = 5.minutes
+private val MAX_PAUSE = 1.hours
+
 /**
  * Short German text for a failed shop request, shown next to the chain's name ("Lidl – lehnt die Anfrage
  * gerade ab (Fehler 401)"). Ktor's own messages contain the whole request URL, which says nothing to users.
@@ -110,7 +123,7 @@ fun shopErrorText(e: Throwable): String = when (e) {
     }
     is HttpRequestTimeoutException, is ConnectTimeoutException, is SocketTimeoutException -> "keine Antwort (Zeitüberschreitung)"
     is SerializationException -> "unerwartete Antwort vom Shop"
-    is SourceException -> e.message ?: "Fehler"
+    is SourceException, is ShopPausedException -> e.message ?: "Fehler"
     is IOException -> "keine Verbindung"
     else -> e.message?.take(80) ?: "Fehler"
 }

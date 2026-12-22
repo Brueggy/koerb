@@ -14,6 +14,7 @@ import at.koerb.refresh.BasketRefresher
 import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
 import at.koerb.sources.BillaSource
+import at.koerb.sources.CachedSource
 import at.koerb.sources.ChainSource
 import at.koerb.sources.DmSource
 import at.koerb.sources.HoferSource
@@ -23,7 +24,13 @@ import at.koerb.sources.PennySource
 import at.koerb.sources.SparSource
 import at.koerb.sources.createHttpClient
 import at.koerb.sources.shopErrorText
+import at.koerb.ui.BasketCompareModel
+import at.koerb.ui.SearchModel
 import io.ktor.client.HttpClient
+import androidx.compose.runtime.Composable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -46,13 +53,26 @@ class AppContainer(
         PennySource(http),
         MpreisSource(http),
         DmSource(http),
-    ).associateBy { it.chain }
+    ).map { CachedSource(it, clock) }.associateBy { it.chain }
 
     val search = SearchService(sources, repository)
     val scanCompare = ScanCompareService(search, OpenFoodFactsClient(http))
     val compare = PriceCompareService(search)
     val refresher = BasketRefresher(repository, sources, PriceChangeDetector(), clock)
     val historyImporter = HistoryImporter(repository, http)
+
+    /** For work the user started on a screen: goes on when the screen goes away. */
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, scanCompare::compare) }
+    internal val basketCompareModel by lazy {
+        BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }, compare::compareBasket)
+    }
+
+    /** After a change of Bundesland or store: prices already on screen belong to the old one. */
+    internal fun forgetResults() {
+        searchModel.forgetResults()
+        basketCompareModel.close()
+    }
 }
 
 /** What the shared UI needs from the platform (Android now, iOS later). */
@@ -68,6 +88,10 @@ interface PlatformActions {
      * [force] skips the once-a-day limit (button in Einstellungen).
      */
     fun requestHistoryImport(force: Boolean = false)
+
+    /** The system's back gesture calls [onBack] while [enabled]; otherwise it leaves the app as usual. */
+    @Composable
+    fun BackHandler(enabled: Boolean, onBack: () -> Unit)
 }
 
 data class ChainSearchResult(

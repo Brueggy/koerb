@@ -47,6 +47,13 @@ data class BasketHistory(
     }
 }
 
+/** Chains that didn't answer the last basket check that started at [since], with the reason. */
+data class RefreshProblems(val since: Instant, val byChain: Map<String, String>) {
+    /** Why [row] still shows its old price, or null if it was checked (or added) since. */
+    fun reasonFor(row: BasketRow): String? =
+        byChain[row.chain]?.takeIf { (row.lastSeenAtEpochMs ?: 0) < since.toEpochMilliseconds() }
+}
+
 /** Imported history of one product: how it was matched and which days the archive covers. */
 data class HistorySource(val kind: MatchKind, val archiveName: String, val from: LocalDate, val until: LocalDate?)
 
@@ -121,6 +128,19 @@ class KoerbRepository(
         dao.observeSetting(KEY_LAST_REFRESH).map { it?.toLongOrNull()?.let(Instant::fromEpochMilliseconds) }
 
     suspend fun setLastSuccessfulRefresh(at: Instant) = dao.putSetting(SettingEntity(KEY_LAST_REFRESH, at.toEpochMilliseconds().toString()))
+
+    /** Result of a basket check that started at [startedAt]: replaces the problems of the check before. */
+    suspend fun setRefreshProblems(startedAt: Instant, failed: Map<Chain, String>) {
+        if (failed.isEmpty()) return dao.deleteSetting(KEY_REFRESH_PROBLEMS)
+        val lines = failed.map { (chain, reason) -> "${chain.name}=${reason.replace('\n', ' ')}" }
+        dao.putSetting(SettingEntity(KEY_REFRESH_PROBLEMS, (listOf(startedAt.toEpochMilliseconds().toString()) + lines).joinToString("\n")))
+    }
+
+    fun observeRefreshProblems(): Flow<RefreshProblems?> = dao.observeSetting(KEY_REFRESH_PROBLEMS).map { value ->
+        val lines = value?.lines() ?: return@map null
+        val since = lines.first().toLongOrNull() ?: return@map null
+        RefreshProblems(Instant.fromEpochMilliseconds(since), lines.drop(1).associate { it.substringBefore('=') to it.substringAfter('=') })
+    }
 
     // --- basket ---
 
@@ -322,6 +342,7 @@ class KoerbRepository(
         val DEFAULT_BUNDESLAND = Bundesland.WIEN
         private const val KEY_BUNDESLAND = "bundesland"
         private const val KEY_LAST_REFRESH = "last_successful_refresh"
+        private const val KEY_REFRESH_PROBLEMS = "last_refresh_problems"
         private const val KEY_HISTORY_ATTEMPT = "history_import_attempt"
         private const val KEY_HISTORY_SUCCESS = "history_import_success"
         private const val KEY_HISTORY_ERROR = "history_import_error"

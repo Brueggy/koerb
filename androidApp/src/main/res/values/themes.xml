@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the window behind the Compose UI, seen for a moment at start. The colours come from KoerbTheme. -->
+    <style name="Theme.Koerb" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

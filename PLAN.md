@@ -54,9 +54,20 @@ Assumptions I made. Change them if they're wrong:
 
 **22.12.2026 (released as 0.3.1):** checked on a real phone (Pixel 8 Pro, Wi-Fi debugging): "milch" gets results from Billa, Spar, Hofer, Lidl and Penny.
 - Fixed: the first search in 0.3.0 never finished (it scrolled a result list that wasn't on screen yet), Lidl's 401, offers that haven't started yet counting as the cheapest, other pack sizes being added to the basket total unconverted, and the keyboard staying open over the results.
-- New: the basket can be filtered by chain (chips; the summary then covers that chain only). Built and installed, not yet tried on the phone, and neither is closing the keyboard after a search.
+- New: the basket can be filtered by chain (chips; the summary then covers that chain only).
+- Tested on the phone with 0.3.1, no crashes: search, keyboard, basket filter, whole-basket comparison, price-change notification (with two saved prices changed on purpose), archive import, Bundesland, opening and cancelling the scanner. Not tested: scanning a real barcode, tapping the notification, a big basket.
 - Hofer's API answered 403 (Akamai) to every request from the Mac that day, but works from the phone. Not worked around.
 - The daily refresh ran on the phone every morning. Without the exact-alarm permission Android may run it up to an hour after 07:15 (07:22 that day).
+
+**22.12.2026, after 0.3.1 (not released, not yet tried on a phone):** six fixes from that phone test.
+- Search, results, scroll position and an open comparison survive tab changes, rotation and leaving the app (`ui/ScreenModels.kt`, kept by `AppContainer`). Changing the Bundesland or store clears them.
+- The back gesture goes from a comparison to the results, and from Korb / Einstellungen to Suche.
+- Light and dark theme follow the phone; status bar icons match (they were white on white).
+- `BasketVerdict` names ties, unsure matches and incomplete baskets instead of a false winner; the ★ needs at least two chains that sell the product today.
+- `CachedSource` reuses search answers for 10 minutes and pauses a chain for 5–60 minutes after 401/403/429 (dm answered 429 once during the test). Price checks always ask the shop, and stop at the first refusal.
+- Korb shows which chains didn't answer the last check and how old their prices are.
+
+**Ideas for later:** round 2: target price ("sag mir, wenn es unter € X kostet"; the logic exists, the button doesn't), quantities in the basket, undo after removing, product pictures and shop links. Round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
 
 **Next release:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
@@ -267,7 +278,7 @@ On a Claude subscription, Sonnet stretches your usage limits roughly twice as fa
 - Billa's promotion fields come from the Penny capture (same REWE API); no Billa promotion has been captured yet. dm's promotion fields are unknown.
 - The Billa store list and store IDs are unknown. MPreis uses one reference store (8450).
 - MPreis items sold by weight weren't in the capture.
-- On a phone, search and the daily refresh work (22.12.2026). A price-change notification and the barcode scanner are still untested there.
+- On a phone, scanning a real barcode, tapping the notification and a big basket are untested (22.12.2026).
 
 **Decided 15.12.2026:** every chain that still exists stays. Hofer may be fetched through a hidden WebView (not needed: its API answers plain HTTP). Chains that no longer exist (Unimarkt) are not listed.
 

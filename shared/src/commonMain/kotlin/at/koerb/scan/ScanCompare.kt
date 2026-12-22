@@ -63,18 +63,21 @@ data class ScanComparison(
      * Cheapest confident match across chains that can be bought today. Compared by Grundpreis (per kg / l / Stk) when every match
      * has one on the same basis, so a bigger pack isn't penalised; otherwise by shelf price.
      */
-    val cheapest: ChainComparison?
-        get() {
-            val found = chains.filter { it.best?.offer?.available == true }
-            val unitPrices = found.map { it.best!!.offer.unitPrice }
-            val byUnitPrice = unitPrices.isNotEmpty() && unitPrices.all { it != null } &&
-                unitPrices.mapTo(HashSet()) { it!!.basis }.size == 1
-            return if (byUnitPrice) {
-                found.minByOrNull { it.best!!.offer.unitPrice!!.price.value }
-            } else {
-                found.minByOrNull { it.best!!.offer.price.value }
-            }
+    val cheapest: ChainComparison? get() = cheapestOf(chains.filter { it.best?.offer?.available == true })
+
+    /** The one to mark as cheapest: null when only one chain sells it (nothing to compare with). */
+    val winner: ChainComparison? get() = cheapest.takeIf { chains.count { it.best?.offer?.available == true } >= 2 }
+
+    private fun cheapestOf(found: List<ChainComparison>): ChainComparison? {
+        val unitPrices = found.map { it.best!!.offer.unitPrice }
+        val byUnitPrice = unitPrices.isNotEmpty() && unitPrices.all { it != null } &&
+            unitPrices.mapTo(HashSet()) { it!!.basis }.size == 1
+        return if (byUnitPrice) {
+            found.minByOrNull { it.best!!.offer.unitPrice!!.price.value }
+        } else {
+            found.minByOrNull { it.best!!.offer.price.value }
         }
+    }
 }
 
 /** Barcode -> reference product -> search every chain in the Bundesland -> best match per chain. */

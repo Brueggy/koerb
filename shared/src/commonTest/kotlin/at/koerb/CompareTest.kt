@@ -7,6 +7,7 @@ import at.koerb.compare.SameProduct
 import at.koerb.compare.SameProductMatch
 import at.koerb.compare.SearchTerms
 import at.koerb.compare.Words
+import at.koerb.compare.verdict
 import at.koerb.model.BaseUnit
 import at.koerb.model.Cents
 import at.koerb.model.Chain
@@ -216,6 +217,74 @@ class CompareTest {
         // the same barcode is the same pack, even if the shops write its size differently
         val sameCode = SameProductMatch(small, sameGtin = true, sameSize = false, certain = true, referenceQuantity = billa.product.quantity)
         assertEquals(Cents(89), sameCode.comparablePrice)
+    }
+
+    private fun match(o: Offer, certain: Boolean = true) = SameProductMatch(o, sameGtin = false, sameSize = true, certain = certain)
+
+    /** One entry per basket item: chain -> its match there (null = not found). */
+    private fun basket(vararg items: Pair<Offer, Map<Chain, SameProductMatch?>>): BasketComparison {
+        val chains = items.flatMap { it.second.keys }.distinct()
+        return BasketComparison.of(
+            items.map { (item, found) -> item.product to ProductComparison.sorted(item, chains.map { ChainPrice(it, found[it], null) }) },
+            chains,
+        )
+    }
+
+    /** Seen on the phone on 22.12.2026: three chains had 1 of 2 products each, and "Am meisten hat PENNY" (an unsure match). */
+    @Test fun aTieIsNotAWinner() {
+        val spar = offer(Chain.SPAR, "Schärdinger Vollmilch 3,5%", "Schärdinger", 1000.0, 151)
+        val billa = offer(Chain.BILLA, "Clever Vollmilch", "Clever", 1000.0, 132)
+        val penny = offer(Chain.PENNY, "Bergbauern-Vollmilch", "Schärdinger", 1000.0, 129)
+        val result = basket(
+            spar to mapOf(Chain.SPAR to match(spar), Chain.BILLA to null, Chain.PENNY to match(penny, certain = false)),
+            billa to mapOf(Chain.SPAR to null, Chain.BILLA to match(billa), Chain.PENNY to null),
+        )
+        val verdict = result.verdict()
+        assertEquals("Keine Kette hat alle 2 Produkte. Je 1 von 2 haben BILLA, SPAR und PENNY.", verdict.headline)
+        assertEquals(listOf("Die Summen sind nicht vergleichbar, weil nicht überall dasselbe fehlt."), verdict.notes)
+        assertEquals(1, result.ranked.last().uncertain) // the unsure one goes last, although it's the cheapest
+
+        val butter = offer(Chain.BILLA, "Clever Butter", "Clever", 250.0, 199)
+        val more = basket(
+            spar to mapOf(Chain.SPAR to match(spar), Chain.BILLA to null),
+            billa to mapOf(Chain.SPAR to null, Chain.BILLA to match(billa)),
+            butter to mapOf(Chain.SPAR to null, Chain.BILLA to match(butter)),
+        )
+        assertEquals("Keine Kette hat alle 3 Produkte. Am meisten hat BILLA: 2 von 3.", more.verdict().headline)
+    }
+
+    @Test fun verdictForACompleteBasket() {
+        val milk = offer(Chain.BILLA, "Milch", "NÖM", 1000.0, 150)
+        val sparMilk = offer(Chain.SPAR, "Milch", "NÖM", 1000.0, 140)
+        val pennyMilk = offer(Chain.PENNY, "Milch", "NÖM", 1000.0, 120)
+
+        assertEquals("🏆 SPAR: ${Cents(140).format()} für das Produkt", basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(sparMilk))).verdict().headline)
+
+        // the cheapest is only an unsure match: say so, and name the cheapest sure one
+        val unsure = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(sparMilk), Chain.PENNY to match(pennyMilk, certain = false))).verdict()
+        assertTrue(unsure.headline.startsWith("🏆 PENNY"))
+        assertTrue("Nur mit sicheren Treffern: SPAR ${Cents(140).format()}" in unsure.notes, unsure.notes.toString())
+
+        val tie = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.HOFER to match(offer(Chain.HOFER, "Milch", "NÖM", 1000.0, 150)))).verdict()
+        assertEquals("🏆 BILLA und HOFER: ${Cents(150).format()} für das Produkt", tie.headline)
+
+        val alone = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to null)).verdict()
+        assertEquals("BILLA: ${Cents(150).format()} für das Produkt", alone.headline) // no trophy without a rival
+        assertEquals(listOf("Nur dort gefunden, es gibt also keinen Vergleich."), alone.notes)
+    }
+
+    @Test fun onlyRealWinnersGetTheStar() {
+        val milk = offer(Chain.BILLA, "Milch", "NÖM", 1000.0, 150)
+        fun compared(vararg others: Pair<Chain, Long?>) = ProductComparison.sorted(
+            milk,
+            listOf(ChainPrice(Chain.BILLA, match(milk), null)) +
+                others.map { (chain, cents) -> ChainPrice(chain, cents?.let { match(offer(chain, "Milch", "NÖM", 1000.0, it)) }, null) },
+        )
+        assertEquals(emptySet(), compared(Chain.SPAR to null).winners)
+        assertEquals(setOf(Chain.SPAR), compared(Chain.SPAR to 140).winners)
+        assertEquals(setOf(Chain.SPAR, Chain.HOFER), compared(Chain.SPAR to 140, Chain.HOFER to 140).winners)
+        assertTrue(compared(Chain.SPAR to 150).samePriceEverywhere)
+        assertFalse(compared(Chain.SPAR to 140).samePriceEverywhere)
     }
 
     @Test fun multiBuyDeals() {

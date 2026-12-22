@@ -6,7 +6,9 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import androidx.lifecycle.lifecycleScope
 import at.koerb.PlatformActions
 import at.koerb.android.refresh.HistoryWork
@@ -21,6 +23,8 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // draws behind the system bars and picks dark or light status bar icons to match the theme
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -37,6 +41,9 @@ class MainActivity : ComponentActivity() {
                     lifecycleScope.launch { HistoryWork.enqueueIfDue(this@MainActivity) }
                 }
             }
+
+            @Composable
+            override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = androidx.activity.compose.BackHandler(enabled, onBack)
         }
         setContent { App(koerb, platform) }
     }

@@ -113,7 +113,29 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
     /** Only offers you can buy today: not one that starts next week or is sold out. */
     val cheapest: ChainPrice? get() = chains.firstOrNull { it.match?.offer?.available == true }
 
+    /** Chains to mark as cheapest: several on a tie, none when only one chain sells it (nothing to compare with). */
+    val winners: Set<Chain>
+        get() {
+            val today = chains.filter { it.match?.offer?.available == true }
+            if (today.size < 2) return emptySet()
+            val byUnit = comparableByUnit(chains.filter { it.match != null })
+            val best = today.minOf { cost(it.match!!, byUnit) }
+            return today.filter { cost(it.match!!, byUnit) == best }.mapTo(LinkedHashSet()) { it.chain }
+        }
+
+    /** Every chain that sells it today asks the same. */
+    val samePriceEverywhere: Boolean get() = winners.size == chains.count { it.match?.offer?.available == true } && winners.isNotEmpty()
+
     companion object {
+        /** Every match has a Grundpreis on the same basis. */
+        private fun comparableByUnit(found: List<ChainPrice>): Boolean {
+            val units = found.map { it.match!!.offer.bestUnitPrice }
+            return units.isNotEmpty() && units.all { it != null } && units.mapTo(HashSet()) { it!!.basis }.size == 1
+        }
+
+        private fun cost(match: SameProductMatch, byUnit: Boolean): Long =
+            if (byUnit) match.offer.bestUnitPrice!!.price.value else match.comparableItemPrice.value
+
         /**
          * Orders found chains by what one item costs with any multi-buy deal (1+1, ab 2 Stk), per Grundpreis when
          * every match has one on the same basis (so a bigger pack isn't penalised), otherwise per item (another
@@ -122,11 +144,10 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
          */
         fun sorted(reference: Offer, chains: List<ChainPrice>): ProductComparison {
             val found = chains.filter { it.match != null }
-            val units = found.map { it.match!!.offer.bestUnitPrice }
-            val byUnit = units.isNotEmpty() && units.all { it != null } && units.mapTo(HashSet()) { it!!.basis }.size == 1
+            val byUnit = comparableByUnit(found)
             val ordered = found.sortedWith(
                 compareBy<ChainPrice> { !it.match!!.offer.available }
-                    .thenBy { if (byUnit) it.match!!.offer.bestUnitPrice!!.price.value else it.match!!.comparableItemPrice.value }
+                    .thenBy { cost(it.match!!, byUnit) }
                     .thenBy { it.match!!.offer.price.value },
             )
             return ProductComparison(reference, ordered + chains.filter { it.match == null })
@@ -149,13 +170,22 @@ data class ChainBasket(
     /** Per item when you take every multi-buy deal (1+1, ab 2 Stk). */
     val dealTotal: Cents get() = Cents(found.values.sumOf { it.comparableItemPrice.value })
     val deals: Int get() = found.values.count { it.offer.multiBuy != null }
+
+    /** Matches the user should check, because the names differ a little. */
+    val uncertain: Int get() = found.values.count { !it.certain }
 }
 
 data class BasketComparison(val items: List<Product>, val chains: List<ChainBasket>) {
-    /** Chains ordered by how many basket items they have, then by total with multi-buy deals, then without. */
+    /**
+     * Chains ordered by how many basket items they have, then by total with multi-buy deals, then without.
+     * Chains that miss something are ordered by unsure matches before the total: their totals cover different items.
+     */
     val ranked: List<ChainBasket>
-        get() = chains.filter { it.found.isNotEmpty() }
-            .sortedWith(compareBy<ChainBasket> { it.missing.size }.thenBy { it.dealTotal.value }.thenBy { it.total.value })
+        get() = chains.filter { it.found.isNotEmpty() }.sortedWith(
+            compareBy<ChainBasket> { it.missing.size }
+                .thenBy { if (it.missing.isEmpty()) 0 else it.uncertain }
+                .thenBy { it.dealTotal.value }.thenBy { it.total.value },
+        )
 
     /** Cheapest chain that has every item, counting multi-buy deals, if any. */
     val cheapestComplete: ChainBasket? get() = ranked.firstOrNull { it.missing.isEmpty() }
