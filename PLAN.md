@@ -80,7 +80,16 @@ Assumptions I made. Change them if they're wrong:
 - On sale = reduced, multi-buy deal or promotion text; everything at Lidl, whose site lists only weekly offers. Stored in `sale_lines` and `sale_offers` (database version 4). New sales are reported in one notification of their own channel, never on the first check.
 - A refused or failed check keeps the last known sales and shows the reason.
 - **To check on the phone:** what the shops' searches return for "SPAR Natur pur", "Ja Natürlich" and so on, how many pages that takes, and dm's page parameter `currentPage` (taken from its answer, never sent before).
-- **Open:** all sales of a whole shop. No list of them is known for any chain; finding one needs a look at the shops' own offer pages, so a few live requests and the user's OK.
+- **Everything a store has on sale** (22.12.2026): `ChainSource.salesPage`, for shops with a list of it (`hasSalesList`); followed like a brand (`SaleLine.wholeStore`), at most 10 pages of 100 a day. An empty list counts as an error, so the last known sales stay. Körb has sent neither request yet:
+  - PENNY: the category `alle-angebote-99000000` ("Alle Angebote"), from the public project lukasstransky/preisvergleich-scraper (July 2026). It also holds the coming weeks and past offers, which `price.validityStart` / `validityEnd` tell apart. PENNY's searches now use the start date too, so next week's price no longer passes for today's.
+  - Lidl: the search without `q`, with `category.id=10068374` ("Essen & Trinken", the value in our own captured answer; two public projects send it like this).
+- **Open:** the same for the other chains. Looked for on 22.12.2026 in our captures, public code and web searches, without asking the shops:
+  - BILLA: about 10,600 available products, `inPromotion` per product, no category or filter for sales known.
+  - SPAR: 43,683 hits for everything; the known filters are brand, origin and `pwCategoryPathIDs`. The products carry `inAngebot` / `hasAktionsPrice`, but whether one can filter by them isn't known.
+  - HOFER: the product search without `q` returns the whole range; a filter for the category "HOFER PREISWOCHEN" isn't known.
+  - MPREIS: the page `/aktionen/aktuell/alle-produkte-in-aktion` exists; how it filters isn't known (probably through the store prices in `product_store_data`).
+  - dm: no promotion seen in any answer.
+  - Going through the whole range every day is out of the question. The next step is one look per shop, with the user's OK.
 
 **Ideas for later:** round 3: compact basket cards, sorting results by price or Grundpreis, a Bundesland dropdown.
 

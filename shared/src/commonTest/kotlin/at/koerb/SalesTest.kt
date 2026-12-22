@@ -100,6 +100,17 @@ class SaleLineTest {
         assertTrue(SaleLine.suggestions.values.all { it.size <= SaleLine.MAX_PER_CHAIN })
     }
 
+    @Test fun aWholeStoreIsNoBrand() {
+        val penny = SaleLine.wholeStore(Chain.PENNY)
+        assertTrue(penny.has("Irgendwas", null))
+        assertFalse(product(Chain.BILLA, "1", "Irgendwas", null) in penny)
+        assertNotEquals(penny.key, SaleLine.of(Chain.PENNY, "Alle Aktionen")!!.key) // a brand typed like that
+        assertEquals(penny, SaleLine.stored(penny.key, Chain.PENNY, penny.name))
+        assertFalse(SaleLine.stored("PENNY:echt b o", Chain.PENNY, "Echt B!o").wholeStore)
+        assertEquals("PENNY · alle Aktionen" to "PENNY", penny.title to penny.label)
+        assertEquals("SPAR Natur*pur · SPAR", SaleLine(Chain.SPAR, "SPAR Natur*pur").title)
+    }
+
     @Test fun knowsWhatIsASaleAndHowBig() {
         assertFalse(offer(Chain.BILLA, "1", "A", null, 199).isSale)
         val reduced = offer(Chain.BILLA, "1", "A", null, 149, before = 199, promo = "Aktion")
@@ -125,6 +136,17 @@ private class PagedShop(override val chain: Chain, var hits: List<Offer>, privat
         beforeAnswer()
         if (fail) refusal.get("https://shop.test")
         return SearchPage.of(hits.drop(page * size).take(size), hits.size, page, size)
+    }
+}
+
+/** A shop with a list of everything it has on sale, given page by page. */
+private class ListingShop(override val chain: Chain, var pages: List<List<Offer>>, override val hasSalesList: Boolean = true) : ChainSource {
+    var requests = 0
+    var turns = true
+    override suspend fun search(query: String, region: RegionContext, limit: Int) = error("not asked for")
+    override suspend fun salesPage(region: RegionContext, page: Int): SearchPage {
+        requests++
+        return if (turns) SearchPage(pages.getOrElse(page) { emptyList() }, hasMore = page + 1 < pages.size) else SearchPage(pages[0], hasMore = true)
     }
 }
 
@@ -293,6 +315,69 @@ class SalesCheckerTest {
         assertTrue(checker.check().news.isEmpty()) // not "new", only another store
     }
 
+    private val penny = SaleLine.wholeStore(Chain.PENNY)
+    private fun onSale(ids: IntRange, available: Boolean = true) =
+        ids.map { offer(Chain.PENNY, "$it", "Produkt $it", null, 150, before = 200, promo = "Aktion", available = available) }
+
+    @Test fun aWholeStoreIsReadFromItsList() = runTest {
+        // the middle page has only offers that are over, which the adapter leaves out
+        val shop = ListingShop(Chain.PENNY, listOf(onSale(1..3) + offer(Chain.PENNY, "9", "Ohne Text", null, 99), emptyList(), onSale(3..5) + onSale(6..7, available = false)))
+        repository.followLine(penny)
+        val checker = checker(shop)
+        assertTrue(checker.isDue())
+        checker.check()
+        assertEquals(3, shop.requests)
+        val line = followed().single()
+        assertEquals(penny, line.line) // still the whole store after reading it back
+        assertTrue(line.complete)
+        assertEquals("6 Aktionen, im Schnitt −25 %, bis −25 %, 2 starten bald", line.summary()) // everything in the list counts
+        clock.now += 1.days
+        shop.pages = listOf(onSale(1..7))
+        assertEquals(setOf("6", "7"), checker.check().news.getValue(penny).map { it.product.key.chainProductId }.toSet())
+        assertEquals("7 Aktionen, im Schnitt −25 %, bis −25 %", followed().single().summary())
+    }
+
+    @Test fun aLongOrStuckListIsNotReadForever() = runTest {
+        repository.followLine(penny)
+        val long = ListingShop(Chain.PENNY, List(40) { page -> onSale(page * 10..page * 10 + 9) })
+        checker(long).check()
+        assertEquals(SalesChecker.MAX_LIST_PAGES, long.requests)
+        assertFalse(followed().single().complete)
+        clock.now += 1.days
+        val stuck = ListingShop(Chain.PENNY, listOf(onSale(1..10))).apply { turns = false }
+        checker(stuck).check()
+        assertEquals(2, stuck.requests)
+        assertFalse(followed().single().complete)
+    }
+
+    @Test fun anEmptyListIsAnErrorAndKeepsTheSales() = runTest {
+        repository.followLine(penny)
+        val shop = ListingShop(Chain.PENNY, listOf(onSale(1..3)))
+        val checker = checker(shop)
+        checker.check()
+        clock.now += 1.days
+        shop.pages = emptyList()
+        assertEquals("die Liste der Aktionen ist leer", checker.check().failed.getValue(penny))
+        assertEquals(3, followed().single().current.size)
+    }
+
+    @Test fun aStoreWithoutAListIsNotAskedFor() = runTest {
+        repository.followLine(SaleLine.wholeStore(Chain.BILLA))
+        val shop = ListingShop(Chain.BILLA, listOf(onSale(1..3)), hasSalesList = false)
+        assertFalse(checker(shop).isDue())
+        assertEquals(0, checker(shop).check(force = true).checked)
+        assertEquals(0, shop.requests)
+    }
+
+    @Test fun aProductOfAFollowedBrandAndStoreIsToldOnce() {
+        val oats = offer(Chain.PENNY, "1", "Echt B!o Haferflocken", "Echt B!o", 99, before = 149)
+        val ham = offer(Chain.PENNY, "2", "Schinken", null, 199, before = 249)
+        val content = SalesNotification.compose(mapOf(penny to listOf(oats, ham), SaleLine(Chain.PENNY, "Echt B!o") to listOf(oats)))!!
+        assertEquals("2 Produkte neu in Aktion", content.title)
+        assertEquals("Echt B!o 1 · PENNY 1", content.summary)
+        assertEquals(2, content.lines.size)
+    }
+
     @Test fun oneNotificationNamesEveryBrand() {
         assertNull(SalesNotification.compose(emptyMap()))
         val content = SalesNotification.compose(
@@ -387,6 +472,24 @@ class SearchPageTest {
         assertTrue(lidl.searchPage("milbona", wien, 0).hasMore)
         assertFalse(lidl.searchPage("milbona", wien, 1).hasMore)
         assertEquals("50" to "50", parameter("offset") to parameter("fetchsize"))
+    }
+
+    @Test fun onlyPennyAndLidlHaveAListOfAllSales() = runTest {
+        val penny = PennySource(http("""{"total":250,"results":[]}"""), gate)
+        assertTrue(penny.salesPage(wien, 1).hasMore)
+        assertEquals("/api/product-discovery/categories/alle-angebote-99000000/products", requests.last().url.encodedPath)
+        assertEquals("1" to "100", parameter("page") to parameter("pageSize"))
+        assertFalse(penny.salesPage(wien, 2).hasMore)
+        val lidl = LidlSource(http("""{"numFound":150,"items":[]}"""), gate)
+        assertTrue(lidl.salesPage(wien, 0).hasMore)
+        assertFalse(lidl.salesPage(wien, 1).hasMore)
+        assertEquals("10068374", parameter("category.id"))
+        assertNull(parameter("q"))
+        assertEquals("100" to "100", parameter("offset") to parameter("fetchsize"))
+        val http = http("{}")
+        val others = listOf(BillaSource(http, gate), SparSource(http, gate), HoferSource(http, gate), MpreisSource(http, gate), DmSource(http, gate))
+        assertTrue(CachedSource(penny).hasSalesList && CachedSource(lidl).hasSalesList)
+        assertTrue(others.none { it.hasSalesList })
     }
 
     @Test fun dmAndMpreis() = runTest {

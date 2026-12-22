@@ -21,6 +21,12 @@ interface ChainSource {
     suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage =
         SearchPage(if (page == 0) search(query, region, limit = 50) else emptyList(), hasMore = false)
 
+    /** Whether the shop has a list of everything it has on sale, see [salesPage]. */
+    val hasSalesList: Boolean get() = false
+
+    /** Page [page] (from 0) of everything the shop has on sale, announced offers included. Only with [hasSalesList]. */
+    suspend fun salesPage(region: RegionContext, page: Int): SearchPage = throw SourceException(chain, "hat keine Liste der Aktionen")
+
     /**
      * Current offers for products that are already known (the basket).
      * Default: search by the product's name and pick the hit with the same id. Override when a chain

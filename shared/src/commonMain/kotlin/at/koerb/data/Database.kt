@@ -87,7 +87,7 @@ data class HistoryImportEntity(
     val checkedAtEpochMs: Long,
 )
 
-/** A brand whose sales the user follows, with the state of its last check. */
+/** A brand or a whole store whose sales the user follows, with the state of its last check. */
 @Entity(tableName = "sale_lines")
 data class SaleLineEntity(
     /** [at.koerb.sales.SaleLine.key]. */
@@ -102,7 +102,7 @@ data class SaleLineEntity(
     val lastError: String? = null,
 )
 
-/** What the last check of a followed brand found on sale. */
+/** What the last check of a followed brand or store found on sale. */
 @Entity(tableName = "sale_offers", primaryKeys = ["lineKey", "productKey"])
 data class SaleOfferEntity(
     val lineKey: String,

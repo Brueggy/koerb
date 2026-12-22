@@ -333,7 +333,7 @@ class KoerbRepository(
 
     suspend fun setMissCount(productKey: String, missCount: Int) = dao.setBasketMissCount(productKey, missCount)
 
-    // --- sales of followed brands ---
+    // --- sales of followed brands and stores ---
 
     suspend fun followLine(line: SaleLine) =
         dao.insertSaleLine(SaleLineEntity(line.key, line.chain.name, line.name, clock.now().toEpochMilliseconds()))
@@ -489,7 +489,7 @@ private fun SaleOfferEntity.toSaleOffer() = SaleOffer(
 )
 
 private fun SaleLineEntity.toFollowedLine(offers: List<SaleOfferEntity>) = FollowedLine(
-    line = SaleLine(Chain.valueOf(chain), name),
+    line = SaleLine.stored(lineKey, Chain.valueOf(chain), name),
     firstCheckedAt = firstCheckedAtEpochMs?.let(Instant::fromEpochMilliseconds),
     lastCheckedAt = lastCheckedAtEpochMs?.let(Instant::fromEpochMilliseconds),
     products = products,

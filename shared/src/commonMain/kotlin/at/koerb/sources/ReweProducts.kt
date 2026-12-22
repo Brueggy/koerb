@@ -7,6 +7,7 @@ import at.koerb.model.PriceScope
 import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.QuantityParser
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,13 +29,24 @@ import kotlinx.serialization.json.JsonPrimitive
  *  - No GTINs.
  */
 internal object ReweProducts {
-    fun parseResponse(body: String, chain: Chain, scope: PriceScope, webBase: String): List<Offer> {
+    /** With [today], offers of a coming week aren't available yet; [skipOver] leaves out those that have ended. */
+    fun parseResponse(
+        body: String,
+        chain: Chain,
+        scope: PriceScope,
+        webBase: String,
+        today: LocalDate? = null,
+        skipOver: Boolean = false,
+    ): List<Offer> {
         val root = lenientJson.parseToJsonElement(body)
         val results = root.obj()?.get("results").arr() ?: root.arr() ?: return emptyList()
-        return results.mapNotNull { parseItem(it, chain, scope, webBase) }
+        return results.mapNotNull { element ->
+            val end = element.obj()?.let { date(it, "validityEnd") }
+            if (skipOver && today != null && end != null && end < today) null else parseItem(element, chain, scope, webBase, today)
+        }
     }
 
-    fun parseItem(element: JsonElement, chain: Chain, scope: PriceScope, webBase: String): Offer? {
+    fun parseItem(element: JsonElement, chain: Chain, scope: PriceScope, webBase: String, today: LocalDate? = null): Offer? {
         val item = element.obj() ?: return null
         val sku = item.string("sku") ?: return null
         val name = item.string("name") ?: return null
@@ -49,7 +61,17 @@ internal object ReweProducts {
         val standard = cents(item, "standard")
         val crossed = item.double("price", "crossed")?.let { Cents(it.toLong()) }
             ?: item.double("price", "crossed", "value")?.let { Cents(it.toLong()) }
-        val until = item.string("price", "validityEnd")?.let(::dayMonth)?.let { " bis $it" }.orEmpty()
+        val start = date(item, "validityStart")
+        val upcoming = today != null && start != null && start > today
+        val end = item.string("price", "validityEnd")?.let(::dayMonth)
+        val from = if (upcoming) dayMonth(start.toString()) else null
+        // " bis 23.12.", or for a coming week " von 24.12. bis 30.12."
+        val period = when {
+            from != null && end != null -> " von $from bis $end"
+            from != null -> " ab $from"
+            end != null -> " bis $end"
+            else -> ""
+        }
         val promotionQuantity = item.double("price", "regular", "promotionQuantity") ?: 0.0
         val multiBuy = (item.string("price", "regular", "promotionType") == "FROM" || promotionQuantity > 1.0) &&
             standard != null && standard > current
@@ -63,7 +85,7 @@ internal object ReweProducts {
             regular = null
             val condition = item.string("price", "regular", "promotionText")
                 ?: "ab ${promotionQuantity.toInt().coerceAtLeast(2)} Stk"
-            promoText = "$condition je ${current.format()}$until"
+            promoText = "$condition je ${current.format()}$period"
         } else {
             price = current
             regular = (crossed ?: standard)?.takeIf { it > price }
@@ -76,7 +98,7 @@ internal object ReweProducts {
                     ?: badges.firstOrNull { it.contains("aktion", ignoreCase = true) }
                     ?: if (item.bool("inPromotion") == true) "Aktion" else null
             }
-            promoText = label?.let { it + until }
+            promoText = label?.let { it + period } ?: if (upcoming) period.trim() else null
         }
 
         val slug = item.string("slug")
@@ -95,9 +117,12 @@ internal object ReweProducts {
             price = price,
             regularPrice = regular,
             promoText = promoText,
-            available = item.bool("available") ?: true,
+            available = !upcoming && item.bool("available") != false,
         )
     }
+
+    private fun date(item: JsonObject, field: String): LocalDate? =
+        item.string("price", field)?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
 
     private fun cents(item: JsonObject, kind: String): Cents? =
         item.double("price", kind, "value")?.let { Cents(it.toLong()) }

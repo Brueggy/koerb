@@ -52,6 +52,10 @@ class CachedSource(
     override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage =
         mutex.withLock { askShop { inner.searchPage(query, region, page) } }
 
+    override val hasSalesList: Boolean get() = inner.hasSalesList
+
+    override suspend fun salesPage(region: RegionContext, page: Int): SearchPage = mutex.withLock { askShop { inner.salesPage(region, page) } }
+
     override suspend fun refresh(products: List<Product>, region: RegionContext): Map<ProductKey, RefreshResult> = mutex.withLock {
         val results = askShop { inner.refresh(products, region) }
         results.values.filterIsInstance<RefreshResult.Failed>().firstOrNull { it.pause != null }?.let { startPause(it.pause!!, it.reason) }

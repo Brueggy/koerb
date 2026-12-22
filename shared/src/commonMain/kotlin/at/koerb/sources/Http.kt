@@ -119,7 +119,7 @@ private val MAX_PAUSE = 1.hours
 fun shopErrorText(e: Throwable): String = when (e) {
     is ResponseException -> when (val code = e.response.status.value) {
         401, 403 -> "lehnt die Anfrage gerade ab (Fehler $code), später nochmal versuchen"
-        404 -> "Suche nicht gefunden (Fehler 404)"
+        404 -> "Seite nicht gefunden (Fehler 404)"
         429 -> "zu viele Anfragen, später nochmal versuchen"
         in 500..599 -> "Server-Problem beim Shop (Fehler $code)"
         else -> "Fehler $code"

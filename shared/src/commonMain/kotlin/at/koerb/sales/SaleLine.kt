@@ -5,13 +5,22 @@ import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
 
-/** A brand in one chain whose sales the user follows: a store's own line ("BILLA Bio", "SPAR Natur*pur") or any other brand. */
-data class SaleLine(val chain: Chain, val name: String) {
+/**
+ * What the user follows the sales of: a brand in one chain, which is a store's own line ("BILLA Bio", "SPAR Natur*pur")
+ * or any other brand, or with [wholeStore] everything the chain has on sale.
+ */
+data class SaleLine(val chain: Chain, val name: String, val wholeStore: Boolean = false) {
     private val words: List<String> get() = Words.all(name)
     private val chainWord: String get() = Words.all(chain.displayName).first()
 
     /** "SPAR:spar natur pur": the same for every spelling of the name. */
-    val key: String get() = "${chain.name}:${words.joinToString(" ")}"
+    val key: String get() = "${chain.name}:${if (wholeStore) EVERYTHING else words.joinToString(" ")}"
+
+    /** "SPAR Natur*pur · SPAR" or "PENNY · alle Aktionen" */
+    val title: String get() = if (wholeStore) "${chain.displayName} · alle Aktionen" else "$name · ${chain.displayName}"
+
+    /** Where there is little room: "SPAR Natur*pur" or "PENNY" */
+    val label: String get() = if (wholeStore) chain.displayName else name
 
     /** What to type into the shop's search: without signs that could mean something there, then the name as printed. */
     val queries: List<String>
@@ -26,6 +35,7 @@ data class SaleLine(val chain: Chain, val name: String) {
 
     /** The shops' searches also return other brands. */
     operator fun contains(product: Product): Boolean {
+        if (wholeStore) return product.key.chain == chain
         val brand = product.brand?.let(Words::all).orEmpty()
         val title = Words.all(product.name)
         return spellings.any { spelling ->
@@ -38,6 +48,14 @@ data class SaleLine(val chain: Chain, val name: String) {
     companion object {
         /** Each line costs the shop several requests a day. */
         const val MAX_PER_CHAIN = 5
+
+        /** In a [key]; no brand's words can be this. */
+        private const val EVERYTHING = "*"
+
+        /** Everything [chain] has on sale; only for shops with a list of it ([at.koerb.sources.ChainSource.hasSalesList]). */
+        fun wholeStore(chain: Chain) = SaleLine(chain, "Alle Aktionen", wholeStore = true)
+
+        fun stored(key: String, chain: Chain, name: String) = SaleLine(chain, name, wholeStore = key.substringAfter(':') == EVERYTHING)
 
         private val SEARCH_AS = mapOf("Echt B!o" to "Echt Bio")
 

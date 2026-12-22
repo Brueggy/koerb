@@ -18,12 +18,13 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 
-/** What one check found out: sales that weren't there before, by brand, and brands whose shop didn't answer. */
+/** What one check found out: sales that weren't there before, by brand or store, and those whose shop didn't answer. */
 data class SalesReport(val checked: Int, val news: Map<SaleLine, List<Offer>>, val failed: Map<SaleLine, String>)
 
 /**
  * Goes through the products of every followed brand and keeps those on sale. The shops have no list of a brand's
  * sales that Körb knows of, so this reads the hits of a search for the brand, page by page, once a day.
+ * A whole store can be followed where the shop lists everything it has on sale ([ChainSource.hasSalesList]).
  */
 class SalesChecker(
     private val repository: KoerbRepository,
@@ -66,14 +67,36 @@ class SalesChecker(
         val visible = repository.regionContext().visibleChains()
         return repository.followedLines().filter { followed ->
             val last = followed.lastCheckedAt
-            followed.line.chain in visible && followed.line.chain in sources &&
+            val source = sources[followed.line.chain]
+            followed.line.chain in visible && source != null && (!followed.line.wholeStore || source.hasSalesList) &&
                 // a time in the future: the phone's clock was set back
                 (last == null || last > now || if (force) now - last >= MIN_GAP else RefreshPolicy.isRefreshDue(last, now))
         }.map { it.line }
     }
 
     /** Returns the new sales. */
-    private suspend fun checkLine(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
+    private suspend fun checkLine(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> =
+        if (line.wholeStore) checkStore(line, source, region) else checkBrand(line, source, region)
+
+    /** Reads the shop's list of everything on sale. */
+    private suspend fun checkStore(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
+        val found = LinkedHashMap<ProductKey, Offer>()
+        var page = 0
+        var more = true
+        var repeated = false
+        while (more && page < MAX_LIST_PAGES) {
+            val answer = source.salesPage(region, page++)
+            val fresh = answer.offers.filter { it.product.key !in found }
+            fresh.forEach { found[it.product.key] = it }
+            repeated = answer.hasMore && fresh.isEmpty() && answer.offers.isNotEmpty() // the shop doesn't turn the page
+            more = answer.hasMore && !repeated // a page can be empty when all its offers are over
+        }
+        // a store always has something on sale: more likely the list has moved, so the last known sales stay
+        check(found.isNotEmpty()) { "die Liste der Aktionen ist leer" }
+        return repository.storeSales(line, found.values.toList(), found.size, complete = !more && !repeated)
+    }
+
+    private suspend fun checkBrand(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
         var products = emptyList<Offer>()
         var complete = true
         for (query in line.queries) {
@@ -102,6 +125,9 @@ class SalesChecker(
     companion object {
         /** At most 400 to 480 products per brand and day. */
         const val MAX_PAGES = 8
+
+        /** For a whole store: at most 1000 offers a day, 100 per page. */
+        const val MAX_LIST_PAGES = 10
         val MIN_GAP = 10.minutes
     }
 }
@@ -109,13 +135,18 @@ class SalesChecker(
 /** One notification for everything that went on sale since the check before. */
 object SalesNotification {
     fun compose(news: Map<SaleLine, List<Offer>>): NotificationContent? {
-        val count = news.values.sumOf { it.size }
+        // a product can belong to a followed brand and to a followed store: it's told once, under the brand
+        val told = HashSet<ProductKey>()
+        val once = news.entries.sortedBy { it.key.wholeStore }
+            .map { (line, offers) -> line to offers.filter { told.add(it.product.key) } }
+            .filter { (_, offers) -> offers.isNotEmpty() }
+        val count = once.sumOf { it.second.size }
         if (count == 0) return null
         // the biggest reduction of each brand first, so every brand shows up before the list is cut off
-        val lines = news.flatMap { (line, offers) ->
+        val lines = once.flatMap { (line, offers) ->
             offers.sortedByDescending { it.discountPercent ?: 0 }.mapIndexed { place, offer -> Triple(place, line, offer) }
         }.sortedBy { it.first }.map { (_, line, offer) -> line(line, offer) }
-        val brands = news.entries.filter { it.value.isNotEmpty() }.joinToString(" · ") { "${it.key.name} ${it.value.size}" }
+        val brands = once.joinToString(" · ") { (line, offers) -> "${line.label} ${offers.size}" }
         return NotificationContent(if (count == 1) "Neu in Aktion" else "$count Produkte neu in Aktion", lines, brands)
     }
 

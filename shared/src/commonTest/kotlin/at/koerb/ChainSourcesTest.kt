@@ -4,6 +4,7 @@ import at.koerb.model.BaseUnit
 import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
 import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
@@ -30,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -77,6 +79,24 @@ class ChainSourcesTest {
         assertEquals(Cents(379), cabanossi.price)
         assertNull(cabanossi.regularPrice)
         assertEquals("ab 2 Stk je € 2,49 bis 23.12.", cabanossi.promoText)
+    }
+
+    /** The capture's offers run from 17.12. to 23.12. */
+    @Test fun pennyOffersOfOtherWeeks() {
+        fun on(day: String, skipOver: Boolean = false) = PennySource.parseProductsResponse(pennyLive, LocalDate.parse(day), skipOver)
+
+        val (stangerl, cabanossi) = on("2026-12-16")
+        assertFalse(stangerl.available)
+        assertEquals("-24 % von 17.12. bis 23.12.", stangerl.promoText)
+        assertEquals("ab 2 Stk je € 2,49 von 17.12. bis 23.12.", cabanossi.promoText)
+        assertEquals(MultiBuy(2, Cents(249)), cabanossi.multiBuy)
+
+        for (day in listOf("2026-12-17", "2026-12-23")) {
+            assertTrue(on(day, skipOver = true).all { it.available })
+            assertEquals("-24 % bis 23.12.", on(day).first().promoText)
+        }
+        assertEquals(2, on("2026-12-24").size) // a search still shows it, a list of sales doesn't
+        assertEquals(0, on("2026-12-24", skipOver = true).size)
     }
 
     @Test fun pennySearchRequest() = runTest {

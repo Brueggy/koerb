@@ -34,6 +34,8 @@ import kotlin.time.Instant
  *  - meta.ean is the GTIN.
  *  - The answer has Lidl's own type, application/mindshift.search+json;version=2. A request that accepts only
  *    application/json gets HTTP 401 with an empty body (found 22.12.2026), so this adapter accepts any type.
+ *  - Everything on sale: the same call without `q`, with category.id=[FOOD_CATEGORY] ("Essen & Trinken", the value
+ *    in the capture's category facet; maxfetchsize is 1000). Körb hasn't sent this one yet; two public projects do.
  *  - Lidl's website lists only its weekly offers, not the regular range: "milch" finds 2 items, both an offer
  *    that starts in a few days. Such items count as not available until their start date.
  */
@@ -52,10 +54,18 @@ class LidlSource(
         return SearchPage.of(parseSearchResponse(body, clock.now()), intIn(body, "numFound"), page, PAGE_SIZE)
     }
 
-    private suspend fun load(query: String, offset: Int, size: Int): String = gate.pass {
+    override val hasSalesList: Boolean get() = true
+
+    override suspend fun salesPage(region: RegionContext, page: Int): SearchPage {
+        val body = load(null, page * LIST_PAGE_SIZE, LIST_PAGE_SIZE)
+        return SearchPage.of(parseSearchResponse(body, clock.now()), intIn(body, "numFound"), page, LIST_PAGE_SIZE)
+    }
+
+    /** Without a [query]: all food. */
+    private suspend fun load(query: String?, offset: Int, size: Int): String = gate.pass {
         http.get(SEARCH_URL) {
             accept(ContentType.Any)
-            parameter("q", query.trim())
+            if (query != null) parameter("q", query.trim()) else parameter("category.id", FOOD_CATEGORY)
             parameter("assortment", "AT")
             parameter("locale", "de_AT")
             parameter("version", "v2.0.0")
@@ -67,6 +77,10 @@ class LidlSource(
     companion object {
         const val SEARCH_URL = "https://www.lidl.at/q/api/search"
         private const val PAGE_SIZE = 50
+        private const val LIST_PAGE_SIZE = 100
+
+        /** "Essen & Trinken" */
+        const val FOOD_CATEGORY = "10068374"
         private const val WEB_BASE = "https://www.lidl.at"
 
         fun parseSearchResponse(body: String, now: Instant = Clock.System.now()): List<Offer> {
