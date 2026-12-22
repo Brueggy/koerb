@@ -39,6 +39,8 @@ data class BasketHistory(
     val basket: BasketStats,
     /** Where older history came from, by product key (only products with imported history). */
     val sources: Map<String, HistorySource> = emptyMap(),
+    /** [basket] for one chain's items only, by chain name (basket filter). */
+    val byChain: Map<String, BasketStats> = emptyMap(),
 ) {
     companion object {
         val EMPTY = BasketHistory(emptyMap(), BasketStats.EMPTY)
@@ -167,6 +169,8 @@ class KoerbRepository(
                 val from = prices.minOfOrNull { it.epochDay } ?: return@mapNotNull null
                 key to HistorySource(kind, entry.archiveName.orEmpty(), LocalDate.fromEpochDays(from), entry.coverageEndEpochDay?.let(LocalDate::fromEpochDays))
             }.toMap(),
+            byChain = points.entries.groupBy { it.key.substringBefore(':') }
+                .mapValues { (_, entries) -> BasketStatistics.compute(entries.associate { it.key to it.value }, now) },
         )
     }
 

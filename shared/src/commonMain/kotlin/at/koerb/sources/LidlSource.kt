@@ -10,9 +10,11 @@ import at.koerb.model.Quantity
 import at.koerb.model.QuantityParser
 import at.koerb.model.RegionContext
 import io.ktor.client.HttpClient
+import io.ktor.client.request.accept
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -30,6 +32,8 @@ import kotlin.time.Instant
  *    price.packaging.text ("Je 1 l"), canonicalUrl, storeStartDate / storeEndDate (epoch seconds),
  *    stockAvailability.badgeInfo.badges[].text ("in der Filiale von 21.12. - 22.12.").
  *  - meta.ean is the GTIN.
+ *  - The answer has Lidl's own type, application/mindshift.search+json;version=2. A request that accepts only
+ *    application/json gets HTTP 401 with an empty body (found 22.12.2026), so this adapter accepts any type.
  *  - Lidl's website lists only its weekly offers, not the regular range: "milch" finds 2 items, both an offer
  *    that starts in a few days. Such items count as not available until their start date.
  */
@@ -43,6 +47,7 @@ class LidlSource(
     override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> {
         val body = gate.pass {
             http.get(SEARCH_URL) {
+                accept(ContentType.Any)
                 parameter("q", query.trim())
                 parameter("assortment", "AT")
                 parameter("locale", "de_AT")

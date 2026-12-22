@@ -13,7 +13,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Multi-buy deals** (1+1, 2+1, 2+2, "ab 2 Stk. je …", "2 um € 3") count as a price per item in every comparison, next to the single price.
 - **Cheapest shop for the basket:** compares the whole basket in every chain and names the cheapest one that has everything, with and without multi-buy deals.
 - **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
-- **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day.
+- **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day. With products from several shops, chips filter the basket by shop, including its total and price history.
 - **Notifications** when a price drops, rises, reaches your target price, or hits a new low ("Tiefstpreis seit einem Jahr").
 - **Price history:** the change against last week / month / year and the lowest price in each period, for every item **and for the whole basket**.
 - **Older history:** prices from before an item was added come from the public [Heisse Preise](https://heisse-preise.io) archive. It is downloaded on the phone, only on Wi-Fi and at most once a day, and only the basket's history is kept. It goes back to 2017 for Billa and Spar, plus older data for dm, Hofer and MPreis. Lidl and Penny have no archive, so their history starts when the item goes into the basket.
@@ -29,7 +29,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 | PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers |
 | MPREIS | ✅ works, with barcodes; prices come from one reference store for now |
 | dm | ✅ works, with barcodes, so scanned drugstore items match exactly |
-| Lidl | ⚠️ lidl.at lists only its weekly offers, not the regular range. On the evening of 17 Dec 2026 its search turned the app's requests away (error 401); the app then shows a short note under Lidl |
+| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range |
 
 ## Build
 

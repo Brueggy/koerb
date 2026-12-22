@@ -14,6 +14,7 @@ import at.koerb.sources.LidlSource
 import at.koerb.sources.MpreisSource
 import at.koerb.sources.PennySource
 import at.koerb.sources.RefreshResult
+import at.koerb.sources.createHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -278,5 +279,16 @@ class ChainSourcesTest {
         assertEquals("AT", url.parameters["assortment"])
         assertEquals("30", url.parameters["fetchsize"])
         assertTrue(offers.isEmpty())
+    }
+
+    /** Lidl answers 401 when a request accepts only application/json, which is the app's default (22.12.2026). */
+    @Test fun lidlAcceptsAnyType() = runTest {
+        var accept = ""
+        val http = createHttpClient(MockEngine { request ->
+            accept = request.headers.getAll(HttpHeaders.Accept).orEmpty().joinToString()
+            if ("*/*" in accept) respond(lidlLive, headers = headersOf(HttpHeaders.ContentType, "application/mindshift.search+json;version=2"))
+            else respond("", HttpStatusCode.Unauthorized)
+        })
+        assertEquals(1, LidlSource(http).search("milch", region, 30).size, "Accept was: $accept")
     }
 }

@@ -49,11 +49,11 @@ private data class PeriodCell(
 
 /** Basket total compared with last week / month / year, and the basket's lowest total in each period. */
 @Composable
-internal fun BasketSummaryCard(stats: BasketStats) {
+internal fun BasketSummaryCard(stats: BasketStats, title: String = "Korb gesamt") {
     val total = stats.currentTotal ?: return
     Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
-            Text("Korb gesamt: ${total.format()} (${stats.items} Artikel)", style = MaterialTheme.typography.titleSmall)
+            Text("$title: ${total.format()} (${stats.items} Artikel)", style = MaterialTheme.typography.titleSmall)
             val newLow = stats.periods.filter { it.wholeBasket && it.isNewLow }.maxByOrNull { it.period.ordinal }
             newLow?.let { NewLowBadge("Günstigster Korb ${it.period.sinceText}") }
             PeriodGrid(

@@ -17,6 +17,12 @@ data class Quantity(val amount: Double, val unit: BaseUnit) {
         return UnitPrice(Cents(perBasis.roundToLong()), unit.unitPriceBasis)
     }
 
+    /** What [price] for this amount comes to for [other]'s amount (250 ml for € 0,89 -> 500 ml for € 1,78); null if not comparable. */
+    fun priceFor(other: Quantity, price: Cents): Cents? {
+        if (unit != other.unit || amount <= 0.0 || other.amount <= 0.0) return null
+        return Cents((price.value * other.amount / amount).roundToLong())
+    }
+
     fun label(): String {
         val (value, unitLabel) = when {
             unit == BaseUnit.GRAM && amount >= 1000 -> amount / 1000 to "kg"

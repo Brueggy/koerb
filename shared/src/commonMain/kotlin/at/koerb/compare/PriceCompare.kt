@@ -5,6 +5,7 @@ import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
+import at.koerb.model.Quantity
 import at.koerb.scan.ProductMatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,7 +21,24 @@ data class SameProductMatch(
     val sameSize: Boolean?,
     /** Same brand and every product word, nothing else: as sure as Körb can be without a barcode. */
     val certain: Boolean,
-)
+    /** The reference's pack size, to compare another size fairly. */
+    val referenceQuantity: Quantity? = null,
+) {
+    /** The single price, converted to the reference's amount when the pack size differs. */
+    val comparablePrice: Cents get() = convert(offer.price)
+
+    /** Same with the multi-buy deal. */
+    val comparableItemPrice: Cents get() = convert(offer.bestItemPrice)
+
+    /** True when [comparablePrice] isn't what the shelf says. */
+    val isConverted: Boolean get() = comparablePrice != offer.price
+
+    private fun convert(price: Cents): Cents {
+        // same barcode = same pack, whatever the two shops write as its size
+        if (sameSize != false || sameGtin) return price
+        return referenceQuantity?.let { offer.product.quantity?.priceFor(it, price) } ?: price
+    }
+}
 
 /**
  * Finds the same product (same brand, same variant, preferably the same size) among another chain's hits.
@@ -34,7 +52,8 @@ object SameProduct {
 
     fun find(reference: Product, candidates: List<Offer>): SameProductMatch? =
         candidates.mapNotNull { judge(reference, it) }.minWithOrNull(
-            compareBy<Judged> { it.tier }.thenBy { it.extra }.thenBy { it.missing }.thenBy { it.match.offer.price.value },
+            compareBy<Judged> { it.tier }.thenBy { it.extra }.thenBy { it.missing }
+                .thenBy { !it.match.offer.available }.thenBy { it.match.comparablePrice.value },
         )?.match
 
     private data class Judged(val match: SameProductMatch, val tier: Int, val extra: Int, val missing: Int)
@@ -46,7 +65,7 @@ object SameProduct {
         if (refGtin != null && candidate.gtin != null &&
             ProductMatcher.normalizeGtin(refGtin) == ProductMatcher.normalizeGtin(candidate.gtin)
         ) {
-            return Judged(SameProductMatch(offer, sameGtin = true, sameSize = sameSize, certain = true), 0, 0, 0)
+            return Judged(SameProductMatch(offer, sameGtin = true, sameSize = sameSize, certain = true, reference.quantity), 0, 0, 0)
         }
 
         val refWords = words(SearchTerms.searchText(reference))
@@ -73,7 +92,7 @@ object SameProduct {
             certain -> 3 // same product, other pack size
             else -> return null
         }
-        return Judged(SameProductMatch(offer, sameGtin = false, sameSize = sameSize, certain = certain), tier, extra, missing)
+        return Judged(SameProductMatch(offer, sameGtin = false, sameSize = sameSize, certain = certain, reference.quantity), tier, extra, missing)
     }
 
     /** What to search for in the other chains: brand and product words, without sizes and packaging. */
@@ -91,12 +110,14 @@ data class ChainPrice(val chain: Chain, val match: SameProductMatch?, val error:
 
 /** One product's price in every chain, cheapest first (like a price comparison site). */
 data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>) {
-    val cheapest: ChainPrice? get() = chains.firstOrNull { it.match != null }
+    /** Only offers you can buy today: not one that starts next week or is sold out. */
+    val cheapest: ChainPrice? get() = chains.firstOrNull { it.match?.offer?.available == true }
 
     companion object {
         /**
          * Orders found chains by what one item costs with any multi-buy deal (1+1, ab 2 Stk), per Grundpreis when
-         * every match has one on the same basis (so a bigger pack isn't penalised), otherwise per item;
+         * every match has one on the same basis (so a bigger pack isn't penalised), otherwise per item (another
+         * pack size converted to the reference's). Offers that can't be bought today come after the others, and
          * chains without a match go last.
          */
         fun sorted(reference: Offer, chains: List<ChainPrice>): ProductComparison {
@@ -104,7 +125,8 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
             val units = found.map { it.match!!.offer.bestUnitPrice }
             val byUnit = units.isNotEmpty() && units.all { it != null } && units.mapTo(HashSet()) { it!!.basis }.size == 1
             val ordered = found.sortedWith(
-                compareBy<ChainPrice> { if (byUnit) it.match!!.offer.bestUnitPrice!!.price.value else it.match!!.offer.bestItemPrice.value }
+                compareBy<ChainPrice> { !it.match!!.offer.available }
+                    .thenBy { if (byUnit) it.match!!.offer.bestUnitPrice!!.price.value else it.match!!.comparableItemPrice.value }
                     .thenBy { it.match!!.offer.price.value },
             )
             return ProductComparison(reference, ordered + chains.filter { it.match == null })
@@ -117,14 +139,15 @@ data class ChainBasket(
     val chain: Chain,
     /** Basket item (by product key) -> what it costs at this chain. */
     val found: Map<String, SameProductMatch>,
+    /** Not found here, or not on sale today. */
     val missing: List<Product>,
     val error: String?,
 ) {
-    /** One of each item at the normal single price. */
-    val total: Cents get() = Cents(found.values.sumOf { it.offer.price.value })
+    /** One of each item at the normal single price; other pack sizes converted to the basket's. */
+    val total: Cents get() = Cents(found.values.sumOf { it.comparablePrice.value })
 
     /** Per item when you take every multi-buy deal (1+1, ab 2 Stk). */
-    val dealTotal: Cents get() = Cents(found.values.sumOf { it.offer.bestItemPrice.value })
+    val dealTotal: Cents get() = Cents(found.values.sumOf { it.comparableItemPrice.value })
     val deals: Int get() = found.values.count { it.offer.multiBuy != null }
 }
 
@@ -152,7 +175,7 @@ data class BasketComparison(val items: List<Product>, val chains: List<ChainBask
                     for ((product, comparison) in items) {
                         val price = comparison.chains.firstOrNull { it.chain == chain }
                         val match = price?.match
-                        if (match != null) found[product.key.asString()] = match else missing += product
+                        if (match != null && match.offer.available) found[product.key.asString()] = match else missing += product
                         if (price?.error != null) error = price.error
                     }
                     ChainBasket(chain, found, missing, error)

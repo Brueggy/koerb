@@ -90,12 +90,13 @@ class SearchService(
      * "monster ultra white" but has other Monster Ultra flavours).
      */
     suspend fun search(query: String): List<ChainSearchResult> {
+        // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
         val terms = SearchTerms(query)
         return eachChain { source, region ->
-            var split = terms.split(source.search(query, region))
+            var split = terms.split(source.search(query, region).distinctBy { it.product.key })
             val broader = terms.broader()
             if (split.exact.isEmpty() && split.similar.isEmpty() && broader != null) {
-                split = terms.split(source.search(broader, region))
+                split = terms.split(source.search(broader, region).distinctBy { it.product.key })
             }
             ChainSearchResult(source.chain, split.exact, similar = split.similar)
         }

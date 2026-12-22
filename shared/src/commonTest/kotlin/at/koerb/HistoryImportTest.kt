@@ -268,6 +268,11 @@ class HistoryImporterTest {
         assertEquals(MatchKind.NAME, history.sources["HOFER:88001"]?.kind)
         assertEquals("HOFER MARKTPLATZ Knoblauch 400g", history.sources["HOFER:88001"]?.archiveName)
         assertNull(history.sources["LIDL:77"])
+        // the basket filtered by chain: each chain's own total, together the whole basket
+        assertEquals(setOf("BILLA", "HOFER", "LIDL"), history.byChain.keys)
+        assertEquals(Cents(259), history.byChain["BILLA"]?.currentTotal)
+        assertEquals(Cents(229), history.byChain["HOFER"]?.currentTotal)
+        assertEquals(history.basket.currentTotal?.value, history.byChain.values.sumOf { it.currentTotal!!.value })
 
         // nothing left to download for; Lidl is looked up again in a month, with the next download
         assertTrue(repository.pendingHistoryTargets().isEmpty())

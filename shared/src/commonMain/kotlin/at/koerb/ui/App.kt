@@ -1,6 +1,7 @@
 package at.koerb.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,10 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -35,6 +40,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
@@ -44,6 +51,7 @@ import at.koerb.compare.ProductComparison
 import at.koerb.data.BasketHistory
 import at.koerb.data.BasketRow
 import at.koerb.data.HistorySource
+import at.koerb.history.BasketStats
 import at.koerb.history.PriceStats
 import at.koerb.data.KoerbRepository
 import at.koerb.model.BaseUnit
@@ -113,13 +121,16 @@ private sealed interface SearchState {
 @Composable
 private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     var query by remember { mutableStateOf("") }
     var state by remember { mutableStateOf<SearchState>(SearchState.Idle) }
     var message by remember { mutableStateOf<String?>(null) }
     var lastResults by remember { mutableStateOf<SearchState.Results?>(null) }
     var collapsed by remember { mutableStateOf(emptySet<Chain>()) }
     var showAll by remember { mutableStateOf(emptySet<Chain>()) }
-    val listState = rememberLazyListState()
+    // A new search gets a new list state and so starts at the top. Don't call scrollToItem while loading: it waits
+    // for the list to be laid out, which only happens after loading, so the search would never finish.
+    var listState by remember { mutableStateOf(LazyListState()) }
     val basket by remember { container.repository.observeBasket() }.collectAsState(initial = emptyList())
     val inBasket = remember(basket) { basket.mapTo(HashSet()) { it.productKey } }
 
@@ -147,6 +158,20 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
             }
         }
     }
+    val canSearch = query.isNotBlank() && state != SearchState.Loading
+    val submitSearch: () -> Unit = {
+        if (canSearch) {
+            focusManager.clearFocus() // closes the keyboard, which would cover half of the results
+            collapsed = emptySet()
+            showAll = emptySet()
+            run {
+                SearchState.Results(container.search.search(query.trim())).also {
+                    lastResults = it
+                    listState = LazyListState()
+                }
+            }
+        }
+    }
     val compareOffer: (Offer) -> Unit = { offer -> run { SearchState.Compare(container.compare.compare(offer)) } }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -157,20 +182,13 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions) {
                 modifier = Modifier.weight(1f),
                 label = { Text("Produkt suchen") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = {
-                    collapsed = emptySet()
-                    showAll = emptySet()
-                    run {
-                        SearchState.Results(container.search.search(query.trim())).also {
-                            lastResults = it
-                            listState.scrollToItem(0)
-                        }
-                    }
-                },
-                enabled = query.isNotBlank() && state != SearchState.Loading,
+                onClick = submitSearch,
+                enabled = canSearch,
             ) { Text("Suchen") }
         }
         OutlinedButton(
@@ -311,6 +329,11 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
     val lastRefresh by remember { container.repository.observeLastSuccessfulRefresh() }.collectAsState(initial = null)
     val history by remember { container.repository.observeBasketHistory() }.collectAsState(initial = BasketHistory.EMPTY)
     var compareState by remember { mutableStateOf<BasketCompareState>(BasketCompareState.None) }
+    var chosenChain by remember { mutableStateOf<String?>(null) }
+    val chainCounts = remember(rows) { rows.groupingBy { it.chain }.eachCount() }
+    // back to the whole basket when the chosen chain's last item is gone
+    val filter = chosenChain?.takeIf { it in chainCounts && chainCounts.size > 1 }
+    val visibleRows = if (filter == null) rows else rows.filter { it.chain == filter }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -349,13 +372,29 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) { Text("🏆 Günstigsten Markt für den Korb finden") }
             if (compareState is BasketCompareState.Running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+            if (chainCounts.size > 1) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = filter == null, onClick = { chosenChain = null }, label = { Text("Alle ${rows.size}") })
+                    chainCounts.forEach { (chain, count) ->
+                        FilterChip(
+                            selected = filter == chain,
+                            onClick = { chosenChain = if (filter == chain) null else chain },
+                            label = { Text("${chainName(chain)} $count") },
+                        )
+                    }
+                }
+            }
         }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (compareState != BasketCompareState.None) {
                 item(key = "basket-compare") { BasketCompareCard(compareState, onClose = { compareState = BasketCompareState.None }) }
             }
-            if (rows.isNotEmpty()) item(key = "basket-summary") { BasketSummaryCard(history.basket) }
-            items(rows, key = { it.productKey }) { row ->
+            if (rows.isNotEmpty()) {
+                item(key = "basket-summary") {
+                    if (filter == null) BasketSummaryCard(history.basket) else BasketSummaryCard(history.byChain[filter] ?: BasketStats.EMPTY, title = chainName(filter))
+                }
+            }
+            items(visibleRows, key = { it.productKey }) { row ->
                 BasketRowCard(
                     row,
                     stats = history.items[row.productKey],

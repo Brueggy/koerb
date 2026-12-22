@@ -187,6 +187,37 @@ class CompareTest {
         assertEquals(listOf("Chips Paprika"), basket.chains.first { it.chain == Chain.SPAR }.missing.map { it.name })
     }
 
+    @Test fun offersThatHaventStartedAreNeverTheCheapest() {
+        val billa = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165)
+        val upcoming = offer(Chain.LIDL, "Coca-Cola Zero", "Coca-Cola", 500.0, 99).copy(available = false, promoText = "in der Filiale von 28.12. - 30.12.")
+        fun price(o: Offer) = ChainPrice(o.product.key.chain, SameProduct.find(billa.product, listOf(o)), null)
+        val compared = ProductComparison.sorted(billa, listOf(price(upcoming), price(billa)))
+        assertEquals(Chain.BILLA, compared.cheapest?.chain)
+        assertEquals(listOf(Chain.BILLA, Chain.LIDL), compared.chains.map { it.chain }) // still listed, after the rest
+
+        val basket = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.LIDL))
+        assertEquals(Chain.BILLA, basket.cheapestComplete?.chain)
+        assertEquals(1, basket.chains.first { it.chain == Chain.LIDL }.missing.size)
+
+        // of two equal hits in one chain, the one on sale today wins even if it costs more
+        val today = offer(Chain.LIDL, "Coca-Cola Zero", "Coca-Cola", 500.0, 149)
+        assertEquals(today, SameProduct.find(billa.product, listOf(upcoming, today))?.offer)
+    }
+
+    @Test fun otherPackSizesAreConvertedInTheBasket() {
+        val billa = offer(Chain.BILLA, "Coca Cola Zero", "Coca Cola", 500.0, 165)
+        val small = offer(Chain.HOFER, "Coca-Cola Zero", "Coca-Cola", 250.0, 89)
+        fun price(o: Offer) = ChainPrice(o.product.key.chain, SameProduct.find(billa.product, listOf(o)), null)
+        val compared = ProductComparison.sorted(billa, listOf(price(small), price(billa)))
+        val basket = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.HOFER))
+        assertEquals(Cents(178), basket.chains.first { it.chain == Chain.HOFER }.total) // 2 x € 0,89 for the same amount
+        assertEquals(Chain.BILLA, basket.cheapestComplete?.chain)
+
+        // the same barcode is the same pack, even if the shops write its size differently
+        val sameCode = SameProductMatch(small, sameGtin = true, sameSize = false, certain = true, referenceQuantity = billa.product.quantity)
+        assertEquals(Cents(89), sameCode.comparablePrice)
+    }
+
     @Test fun multiBuyDeals() {
         fun deal(text: String, cents: Long) = MultiBuy.parse(text, Cents(cents))
         assertEquals(MultiBuy(2, Cents(249)), deal("ab 2 Stk je € 2,49 bis 23.12.", 379)) // PENNY

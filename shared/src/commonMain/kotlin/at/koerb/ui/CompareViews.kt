@@ -272,7 +272,8 @@ private fun BasketCompareResult(comparison: BasketComparison) {
         else -> Text("Kein Produkt in einer anderen Kette gefunden.", modifier = Modifier.padding(top = 4.dp))
     }
     Text(
-        "Verglichen wird dieselbe Marke und dasselbe Produkt. Antippen zeigt die Produkte.",
+        "Verglichen wird dieselbe Marke und dasselbe Produkt. Andere Packungsgrößen sind auf deine Größe umgerechnet (→). " +
+            "Antippen zeigt die Produkte.",
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
     )
@@ -318,7 +319,8 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                     )
                     Spacer(Modifier.padding(start = 8.dp))
                     Text(
-                        offer.multiBuy?.let { "${it.pricePerItem.format()} (${it.label()})" } ?: offer.price.format(),
+                        (offer.multiBuy?.let { "${it.pricePerItem.format()} (${it.label()})" } ?: offer.price.format()) +
+                            if (match.isConverted) " → ${match.comparableItemPrice.format()}" else "",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
