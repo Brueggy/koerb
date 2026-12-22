@@ -87,7 +87,12 @@ Assumptions I made. Change them if they're wrong:
   - BILLA: about 10,600 available products, `inPromotion` per product, no category or filter for sales known.
   - SPAR: 43,683 hits for everything; the known filters are brand, origin and `pwCategoryPathIDs`. The products carry `inAngebot` / `hasAktionsPrice`, but whether one can filter by them isn't known.
   - HOFER: the product search without `q` returns the whole range; a filter for the category "HOFER PREISWOCHEN" isn't known.
-  - MPREIS: the page `/aktionen/aktuell/alle-produkte-in-aktion` exists; how it filters isn't known (probably through the store prices in `product_store_data`).
+  - MPREIS: possible, not built yet. Its page `/aktionen/aktuell/alle-produkte-in-aktion` was opened once in Chrome on 22.12.2026 (with the user's OK, plus one "Mehr laden"; don't open it again without need). What it sends:
+    - GET `data-hub.mpreis.at/typesense-proxy/collections/products/documents/search` with `q=*`, `page`, `per_page=48` and a `filter_by` the browser tool hides. The site's code builds it as a join on `product_store_data` (`storeId`, `sitePrice.effective` > 0); the kind of deal is `sitePrice.promotionType`, facet `$product_store_data(sitePrice.promotionType)`.
+    - Prices of a page's products: the same address with `include_fields=$product_store_data(productId,storeId,available,sitePrice,strategy:nest_array)`.
+    - Kinds that day: "1+1 gratis" 301, "In der Menge billiger" 540, "Preisgesenkt" 845. That may be more than the 10 pages of 100 Körb reads, but the proxy may allow 250 per page.
+    - Set deals show as "2+1 gratis" or "4+2 gratis" with the price per item for the whole set, unlike "ab 2 billiger".
+  - Not opened yet, though the user allowed one visit each (22.12.2026): BILLA, SPAR and HOFER. HOFER's offers are under `/angebote/<date>`; for BILLA and SPAR the address of the offers page is still to be found by web search.
   - dm: no promotion seen in any answer.
   - Going through the whole range every day is out of the question. The next step is one look per shop, with the user's OK.
 
