@@ -90,11 +90,12 @@ class ScanCompareService(
         val reference = openFoodFacts.lookup(code)
         val results: List<ChainSearchResult> = search.searchRaw(reference?.searchQuery() ?: code)
         val matchAgainst = reference ?: ReferenceProduct(gtin = code, name = code)
+        val own = search.ownOffers().groupBy { it.product.key.chain }
         return ScanComparison(
             gtin = code,
             reference = reference,
             chains = results.map { result ->
-                val ranked = ProductMatcher.rank(matchAgainst, result.offers)
+                val ranked = ProductMatcher.rank(matchAgainst, result.offers + own[result.chain].orEmpty())
                 val best = ranked.firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
                 ChainComparison(
                     chain = result.chain,

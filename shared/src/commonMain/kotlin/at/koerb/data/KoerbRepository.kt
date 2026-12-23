@@ -4,6 +4,7 @@ import at.koerb.alerts.AlertChoice
 import at.koerb.alerts.AlertMode
 import at.koerb.alerts.PriceSnapshot
 import at.koerb.alerts.WatchedItem
+import at.koerb.compare.OwnPrice
 import at.koerb.history.ArchiveMatch
 import at.koerb.history.ArchivePoint
 import at.koerb.history.BasketStatistics
@@ -26,6 +27,7 @@ import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
+import at.koerb.refresh.RefreshPolicy
 import at.koerb.sales.FollowedLine
 import at.koerb.sales.SaleLine
 import at.koerb.sales.SaleOffer
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -56,8 +59,11 @@ data class BasketHistory(
 data class RefreshProblems(val since: Instant, val byChain: Map<String, String>) {
     /** Why [row] still shows its old price, or null if it was checked (or added) since. */
     fun reasonFor(row: BasketRow): String? =
-        byChain[row.chain]?.takeIf { (row.lastSeenAtEpochMs ?: 0) < since.toEpochMilliseconds() }
+        byChain[row.chain]?.takeIf { !row.isOwnPrice }?.takeIf { (row.lastSeenAtEpochMs ?: 0) < since.toEpochMilliseconds() }
 }
+
+/** The user entered the price: no shop is asked for it. */
+val BasketRow.isOwnPrice: Boolean get() = OwnPrice.isOwn(productKey)
 
 val BasketRow.multiBuy: MultiBuy? get() = priceCents?.let { MultiBuy.parse(promoText, Cents(it)) }
 
@@ -104,9 +110,7 @@ data class BasketEntry(
     val latest: PriceObservationEntity?,
 ) {
     /** The product at its newest known price, or null before the first observation. */
-    fun currentOffer(): Offer? = latest?.let {
-        Offer(product, PriceScope.parse(it.scope), Cents(it.priceCents), it.regularPriceCents?.let(::Cents), it.promoText, it.available)
-    }
+    fun currentOffer(): Offer? = latest?.toOffer(product)
 
     fun watchedItem() = WatchedItem(
         productKey = item.productKey,
@@ -242,7 +246,7 @@ class KoerbRepository(
     suspend fun pendingHistoryTargets(): List<HistoryTarget> {
         val now = clock.now()
         val imports = dao.historyImports().associateBy { it.productKey }
-        return basketSnapshot().filter { entry ->
+        return basketSnapshot().filterNot { OwnPrice.isOwn(it.product.key) }.filter { entry ->
             val done = imports[entry.item.productKey] ?: return@filter true
             done.matchKind == null && now - Instant.fromEpochMilliseconds(done.checkedAtEpochMs) > RECHECK_UNMATCHED
         }.map { entry ->
@@ -333,6 +337,24 @@ class KoerbRepository(
 
     suspend fun setMissCount(productKey: String, missCount: Int) = dao.setBasketMissCount(productKey, missCount)
 
+    // --- prices the user entered ---
+
+    /** At their newest price. */
+    suspend fun ownOffers(): List<Offer> = dao.ownProducts().mapNotNull { dao.latestObservation(it.productKey)?.toOffer(it.toProduct()) }
+
+    /** [product] comes from [OwnPrice.product]. The same price again only counts as seen today. */
+    suspend fun setOwnPrice(product: Product, price: Cents) = recordObservation(Offer(product, PriceScope.Own(), price))
+
+    /** For a product that already has an own price. */
+    suspend fun changeOwnPrice(productKey: String, price: Cents) {
+        dao.product(productKey)?.let { setOwnPrice(it.toProduct(), price) }
+    }
+
+    /** Also takes it out of the basket. */
+    suspend fun deleteOwnPrice(key: ProductKey) {
+        if (OwnPrice.isOwn(key)) dao.forgetProduct(key.asString())
+    }
+
     // --- sales of followed brands and stores ---
 
     suspend fun followLine(line: SaleLine) =
@@ -419,6 +441,15 @@ class KoerbRepository(
 private fun PriceObservationEntity.sameValuesAs(other: PriceObservationEntity) =
     scope == other.scope && priceCents == other.priceCents && regularPriceCents == other.regularPriceCents &&
         promoText == other.promoText && available == other.available
+
+private fun PriceObservationEntity.toOffer(product: Product): Offer {
+    val stored = PriceScope.parse(scope)
+    val seen = Instant.fromEpochMilliseconds(lastSeenAtEpochMs).toLocalDateTime(RefreshPolicy.ZONE).date
+    return Offer(
+        product, if (stored is PriceScope.Own) PriceScope.Own(seen) else stored,
+        Cents(priceCents), regularPriceCents?.let(::Cents), promoText, available,
+    )
+}
 
 fun PriceObservationEntity.toSnapshot() = PriceSnapshot(
     price = Cents(priceCents),

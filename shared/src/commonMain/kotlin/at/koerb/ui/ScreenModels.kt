@@ -6,12 +6,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import at.koerb.ChainSearchResult
 import at.koerb.compare.BasketComparison
+import at.koerb.compare.OwnPrice
 import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
+import at.koerb.compare.SearchTerms
 import at.koerb.compare.closedAtFirst
+import at.koerb.compare.withOwn
 import at.koerb.data.BasketRow
+import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.Product
 import at.koerb.sales.SalesReport
 import at.koerb.scan.ScanComparison
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +41,8 @@ internal class SearchModel(
     private val scope: CoroutineScope,
     private val searchAll: suspend (String) -> List<ChainSearchResult>,
     private val compareOffer: suspend (Offer) -> ProductComparison,
+    /** Stores the user's own price for a product, or deletes it (null); returns all own prices. */
+    private val storeOwnPrice: suspend (Product, Cents?) -> List<Offer>,
     private val compareBarcode: suspend (String) -> ScanComparison,
 ) {
     var query by mutableStateOf("")
@@ -56,6 +63,7 @@ internal class SearchModel(
         private set
 
     private var lastResults: SearchState.Results? = null
+    private var lastQuery = ""
     private var job: Job? = null
 
     val canSearch: Boolean get() = query.isNotBlank() && state != SearchState.Loading
@@ -66,8 +74,10 @@ internal class SearchModel(
     fun submit() {
         if (!canSearch) return
         showAll = emptySet()
+        val asked = query.trim()
         run {
-            SearchState.Results(searchAll(query.trim())).also {
+            SearchState.Results(searchAll(asked)).also {
+                lastQuery = asked
                 lastResults = it
                 collapsed = it.results.closedAtFirst()
                 listState = LazyListState()
@@ -76,6 +86,24 @@ internal class SearchModel(
     }
 
     fun compare(offer: Offer) = run { SearchState.Compare(compareOffer(offer)) }
+
+    /** From the open comparison: what the product costs at [chain], or null to delete that price. Asks no shop. */
+    fun setOwnPrice(chain: Chain, price: Cents?) {
+        val shown = (state as? SearchState.Compare)?.comparison ?: return
+        val like = shown.chains.firstOrNull { it.chain == chain }?.own?.offer?.product ?: shown.reference.product
+        val product = OwnPrice.product(chain, like)
+        scope.launch {
+            val own = storeOwnPrice(product, price)
+            lastResults = lastResults?.let { last -> SearchState.Results(last.results.map { it.withOwn(own, SearchTerms(lastQuery)) }) }
+            collapsed = collapsed - chain
+            val now = (state as? SearchState.Compare)?.comparison
+            when {
+                now == null -> if (state is SearchState.Results) lastResults?.let { state = it }
+                price == null && now.reference.product.key == product.key -> back() // nothing left to compare with
+                else -> state = SearchState.Compare(now.withOwnPrice(chain, own.firstOrNull { it.product.key == product.key }))
+            }
+        }
+    }
 
     fun scanned(code: String) = run { SearchState.Comparison(compareBarcode(code)) }
 

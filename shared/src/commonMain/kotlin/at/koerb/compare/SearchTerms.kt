@@ -1,5 +1,6 @@
 package at.koerb.compare
 
+import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
 
@@ -105,7 +106,7 @@ class SearchTerms(query: String) {
         val similar = if (exact.isNotEmpty() || threshold == null) {
             emptyList()
         } else {
-            scored.filter { it.matched >= threshold }
+            scored.filter { it.matched >= threshold || mayBeAnyKind(it.offer) }
                 .sortedWith(compareByDescending<Scored> { it.matched }.thenBy { it.extra }.thenBy { it.index })
                 .take(MAX_SIMILAR)
                 .map { it.offer }
@@ -113,8 +114,16 @@ class SearchTerms(query: String) {
         return RelevanceSplit(exact, similar)
     }
 
-    /** A broader search for shops whose search needs every word: the query without its last word. */
-    fun broader(): String? = if (required.size >= 3) required.dropLast(1).joinToString(" ") else null
+    /** A broader search for shops whose search needs every word: the brand's whole range, or the query without its last word. */
+    fun broader(chain: Chain): String? =
+        KnownNames.wholeRange(chain, required) ?: if (required.size >= 3) required.dropLast(1).joinToString(" ") else null
+
+    /** "MONSTER Energy Drink" in Lidl's or PENNY's weekly offers usually means all kinds of the brand that was searched for. */
+    private fun mayBeAnyKind(offer: Offer): Boolean {
+        if (offer.product.key.chain != Chain.LIDL && offer.product.key.chain != Chain.PENNY) return false
+        val name = ProductName.of(offer.product)
+        return name.isOnlyBrand && name.brand.all { word -> required.any { Spelling.same(it, word) } }
+    }
 
     private data class Scored(val offer: Offer, val matched: Int, val optional: Int, val extra: Int, val index: Int)
 

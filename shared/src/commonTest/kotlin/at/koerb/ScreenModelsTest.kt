@@ -30,7 +30,7 @@ class ScreenModelsTest {
     private fun TestScope.model(
         search: suspend (String) -> List<ChainSearchResult> = { listOf(ChainSearchResult(Chain.BILLA, listOf(milk))) },
         compare: suspend (Offer) -> ProductComparison = { ProductComparison(it, emptyList()) },
-    ) = SearchModel(this, search, compare) { ScanComparison(it, null, emptyList()) }
+    ) = SearchModel(this, search, compare, { _, _ -> emptyList() }) { ScanComparison(it, null, emptyList()) }
 
     @Test fun backReturnsFromAComparisonToTheResults() = runTest {
         val model = model()

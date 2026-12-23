@@ -1,5 +1,8 @@
 package at.koerb.model
 
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.number
+
 enum class Bundesland(val code: String, val displayName: String) {
     WIEN("W", "Wien"),
     NIEDEROESTERREICH("NÖ", "Niederösterreich"),
@@ -73,19 +76,29 @@ sealed interface PriceScope {
 
     data class Store(val storeId: String) : PriceScope
 
+    /** Entered by the user, who saw it [on] that day. The day isn't stored with the scope, or every day would be another one. */
+    data class Own(val on: LocalDate? = null) : PriceScope
+
     fun asString(): String = when (this) {
         National -> "national"
+        is Own -> OWN
         is Store -> "store:$storeId"
     }
 
     fun label(): String = when (this) {
         National -> "österreichweit"
+        is Own -> "eigener Preis" + on?.let { " vom ${it.day.toString().padStart(2, '0')}.${it.month.number.toString().padStart(2, '0')}.${it.year}" }.orEmpty()
         is Store -> "Filiale $storeId"
     }
 
     companion object {
-        fun parse(value: String): PriceScope =
-            if (value.startsWith("store:")) Store(value.removePrefix("store:")) else National
+        private const val OWN = "own"
+
+        fun parse(value: String): PriceScope = when {
+            value == OWN -> Own()
+            value.startsWith("store:") -> Store(value.removePrefix("store:"))
+            else -> National
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package at.koerb.compare
 
+import at.koerb.model.Chain
 import at.koerb.model.Product
 import kotlin.math.abs
 
@@ -78,6 +79,22 @@ internal class ProductName private constructor(
             Regex("""\bpflanzliche?[rs]?\b|\bplant based\b""") to "vegan",
         )
 
+        /**
+         * [brand] and [title] as one name. When the title only says what kind of thing it is ("Energy Drink zero sugar"),
+         * the telling words come from [address], the product's web address ("monster-energy-drink-ultra-white"). Not for
+         * other names: addresses keep old names, the one of "Mezzo Mix zero" says "orange".
+         */
+        fun completed(brand: String?, title: String?, address: String): String {
+            val said = Words.meaningful(title.orEmpty())
+            val onlyKind = said.any { it in Words.generic } && said.all { it in Words.generic || it in DIET }
+            val known = Words.all("${brand.orEmpty()} ${title.orEmpty()}").joinToString("")
+            val telling = if (!onlyKind) emptyList() else address.split('-').filter { word ->
+                val folded = Words.meaningful(word)
+                folded.isNotEmpty() && folded.all { w -> w !in DIET && w !in NEUTRAL && w !in known && Words.generic.none { Spelling.same(it, w) } }
+            }
+            return (listOfNotNull(brand) + telling.map { it.replaceFirstChar(Char::uppercase) } + listOfNotNull(title)).joinToString(" ")
+        }
+
         private val NUMBER = Regex("""(?:\bn[ro]?\s*[.°º]*\s*|#\s*)(\d{1,3})\b""")
         private val PERCENT = Regex("""(\d{1,2}(?:[.,]\d)?)\s*%""")
         private val EDITION = Regex("""\b(\p{L}+) edition\b""")
@@ -128,6 +145,13 @@ private const val MAX_PERCENT_DIFFERENCE = 0.5
 
 /** What the shops leave out because everybody knows the can. Only facts about a brand's own names belong here. */
 internal object KnownNames {
+    /**
+     * The search that has every can of the brand, in shops where searching for one kind can miss it. SPAR calls the white
+     * can "Monster Energy, Energy Drink zero sugar", and Lidl's offers are just "Monster Energy Drink".
+     */
+    fun wholeRange(chain: Chain, words: Collection<String>): String? =
+        "monster energy".takeIf { (chain == Chain.SPAR || chain == Chain.LIDL) && "monster" in words && words.any { it in setOf("energy", "ultra", "white") } }
+
     /** Words of [all] (already without packaging words) as other shops would put them. */
     fun adjust(brand: List<String>, all: List<String>): List<String> {
         if ("monster" !in brand) return all

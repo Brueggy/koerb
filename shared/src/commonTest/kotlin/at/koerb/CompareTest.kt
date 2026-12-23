@@ -78,7 +78,8 @@ class CompareTest {
         )
         val none = terms.split(hoferJunk)
         assertTrue(none.exact.isEmpty() && none.similar.isEmpty())
-        assertEquals("monster ultra", terms.broader())
+        assertEquals("monster ultra", terms.broader(Chain.MPREIS))
+        assertEquals("monster energy", terms.broader(Chain.SPAR)) // there the white can's name says neither "ultra" nor "white"
 
         val mpreis = listOf(
             offer(Chain.MPREIS, "Monster Ultra Violet 0,5 Liter", "Monster", 500.0, 169),
@@ -89,7 +90,7 @@ class CompareTest {
         assertTrue(similar.exact.isEmpty())
         assertEquals(listOf("Monster Ultra Violet 0,5 Liter", "Monster Ultra Paradise 0,5 Liter"), names(similar.similar))
 
-        assertNull(SearchTerms("monster white").broader()) // two words: no similar hits, no second request
+        assertNull(SearchTerms("monster white").broader(Chain.MPREIS)) // two words: no similar hits, no second request
         assertTrue(SearchTerms("monster white").split(mpreis).similar.isEmpty())
     }
 

@@ -30,6 +30,9 @@ interface ChainSource {
      */
     suspend fun salesPage(region: RegionContext, page: Int): SearchPage = throw SourceException(chain, "hat keine Liste der Aktionen")
 
+    /** What to search for to find [product] again, until one search has it. */
+    fun refreshQueries(product: Product): List<String> = listOf(product.name)
+
     /**
      * Current offers for products that are already known (the basket).
      * Default: search by the product's name and pick the hit with the same id. Override when a chain
@@ -39,7 +42,9 @@ interface ChainSource {
         var refused: RefreshResult.Failed? = null
         return products.associate { product ->
             product.key to (refused ?: try {
-                val hit = search(product.name, region, limit = 50).firstOrNull { it.product.key == product.key }
+                val hit = refreshQueries(product).firstNotNullOfOrNull { query ->
+                    search(query, region, limit = 50).firstOrNull { it.product.key == product.key }
+                }
                 if (hit != null) RefreshResult.Found(hit) else RefreshResult.NotFound
             } catch (e: Exception) {
                 if (e is kotlin.coroutines.cancellation.CancellationException) throw e

@@ -82,7 +82,7 @@ class Round3Test {
     }
 
     @Test fun theOrderStaysAndStartsAtTheTop() = runTest {
-        val model = SearchModel(this, { emptyList() }, { ProductComparison(it, emptyList()) }, { ScanComparison(it, null, emptyList()) })
+        val model = SearchModel(this, { emptyList() }, { ProductComparison(it, emptyList()) }, { _, _ -> emptyList() }, { ScanComparison(it, null, emptyList()) })
         val before = model.listState
         model.sortBy(ResultOrder.MATCH)
         assertTrue(before === model.listState) // nothing changed

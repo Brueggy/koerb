@@ -46,7 +46,7 @@ class MatchingTest {
     private val sparMonster = monster(Chain.SPAR, "Monster Energy Drink Juiced Mango Loco", "Monster Energy Drink") + monster(
         Chain.SPAR, "Monster Energy Ultra Fantasy Ruby Red zero sugar", "Monster Energy Top Speed zero sugar", "Monster Energy Ultra Violet zero sugar",
         "Monster Energy Aussie Lemonade", "Monster Energy Ultra Paradise zero sugar", "Monster Energy Rossi VR46 zero sugar",
-        "Monster Energy Energy Drink zero sugar", "Monster Energy Lando Norris zero sugar",
+        "Monster Energy Ultra White Energy Drink zero sugar", "Monster Energy Lando Norris zero sugar",
         brand = "Monster Energy",
     )
     private val mpreisMonster = monster(
@@ -56,8 +56,8 @@ class MatchingTest {
 
     @Test fun monsterInThreeShops() {
         fun row(name: String) = listOf(match(billaMonster.of(name), sparMonster), match(billaMonster.of(name), mpreisMonster))
-        assertEquals(listOf(null, "Monster Energy Ultra 0,5 Liter"), row("Monster Energy Ultra White")) // on spar.at (2020005440838), but not in its search's answer
-        assertEquals(listOf("Monster Energy Energy Drink zero sugar", "Monster Energy Zero Sugar 0,5 Liter"), row("Monster Energy Green Zero"))
+        assertEquals(listOf("Monster Energy Ultra White Energy Drink zero sugar", "Monster Energy Ultra 0,5 Liter"), row("Monster Energy Ultra White"))
+        assertEquals(listOf(null, "Monster Energy Zero Sugar 0,5 Liter"), row("Monster Energy Green Zero")) // SPAR's can without a kind is the white one
         assertEquals(listOf("Monster Energy Drink", "Monster Energy 0,5 Liter"), row("Monster Energy Green"))
         assertEquals(listOf("Monster Energy Ultra Paradise zero sugar", "Monster Ultra Paradise 0,5 Liter"), row("Monster Energy Ultra Paradise"))
         assertEquals(listOf("Monster Energy Drink Juiced Mango Loco", "Monster Mango Loco 0,5 Liter"), row("Monster Energy Mango Loco"))
@@ -232,12 +232,13 @@ class MatchingTest {
         assertEquals("Monster Ultra White", SameProduct.searchQuery(billaMonster.of("Monster Energy Ultra White")))
         assertEquals("Barilla Fusilli", SameProduct.searchQuery(offer(Chain.SPAR, "Barilla Classic Fusilli N°98", "Barilla Classic", "500 g").product))
         assertEquals("Coca-Cola Zero", SameProduct.searchQuery(offer(Chain.PENNY, "Coca-Cola Original*, Zero*", null, "1 l").product))
-        assertEquals("Monster", SameProduct.brandQuery(billaMonster.of("Monster Energy Ultra White")))
-        assertEquals("Barilla", SameProduct.brandQuery(offer(Chain.SPAR, "Barilla Classic Fusilli N°98", "Barilla Classic", "500 g").product))
-        assertNull(SameProduct.brandQuery(offer(Chain.BILLA, "Red Bull", "Red Bull", "250 ml").product)) // that was the first question already
-        assertNull(SameProduct.brandQuery(offer(Chain.BILLA, "Clever Vollmilch", "Clever", "1 l").product)) // only BILLA has it
-        assertNull(SameProduct.brandQuery(offer(Chain.SPAR, "SPAR Natur*pur Milch", "SPAR Natur*pur", "1 l").product))
-        assertNull(SameProduct.brandQuery(offer(Chain.SPAR, "Coca-Cola zero  0,33l Dose", "Coca-Cola zero  0,33l Dose", "330 ml").product))
+        assertEquals("Monster", SameProduct.brandQuery(billaMonster.of("Monster Energy Ultra White"), Chain.MPREIS))
+        assertEquals("monster energy", SameProduct.brandQuery(billaMonster.of("Monster Energy Ultra White"), Chain.SPAR))
+        assertEquals("Barilla", SameProduct.brandQuery(offer(Chain.SPAR, "Barilla Classic Fusilli N°98", "Barilla Classic", "500 g").product, Chain.MPREIS))
+        assertNull(SameProduct.brandQuery(offer(Chain.BILLA, "Red Bull", "Red Bull", "250 ml").product, Chain.SPAR)) // that was the first question already
+        assertNull(SameProduct.brandQuery(offer(Chain.BILLA, "Clever Vollmilch", "Clever", "1 l").product, Chain.SPAR)) // only BILLA has it
+        assertNull(SameProduct.brandQuery(offer(Chain.SPAR, "SPAR Natur*pur Milch", "SPAR Natur*pur", "1 l").product, Chain.BILLA))
+        assertNull(SameProduct.brandQuery(offer(Chain.SPAR, "Coca-Cola zero  0,33l Dose", "Coca-Cola zero  0,33l Dose", "330 ml").product, Chain.BILLA))
         assertEquals(24, HoferSource.pageSize(20)) // HOFER only takes certain page sizes
     }
 }

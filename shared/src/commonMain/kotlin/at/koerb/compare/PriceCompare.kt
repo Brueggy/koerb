@@ -93,7 +93,7 @@ object SameProduct {
         if (candidate.gtin != null && ProductMatcher.normalizeGtin(candidate.gtin) in codes) {
             return Judged(SameProductMatch(offer, sameGtin = true, sameSize = sameSize, certain = true, reference.quantity), 0, 0)
         }
-        val names = differences(reference, candidate) ?: return null
+        val names = differences(reference, candidate) ?: (if (isAnyKind(reference, candidate)) 2 else return null)
         // nothing but the brand and no size: a "Red Bull" for € 9,99 is a drinking glass
         val differences = if (names == 0 && sameSize == null && ProductName.of(candidate).isOnlyBrand) 1 else names
         val certain = differences == 0
@@ -106,6 +106,12 @@ object SameProduct {
             else -> return null
         }
         return Judged(SameProductMatch(offer, sameGtin = false, sameSize = sameSize, certain = certain, reference.quantity), tier, differences)
+    }
+
+    /** "Monster Energy, versch. Sorten": every kind of the brand at one price. */
+    private fun isAnyKind(reference: Product, candidate: Product): Boolean {
+        val offered = ProductName.of(candidate)
+        return offered.severalKinds && offered.isOnlyBrand && commonBrand(ProductName.of(reference), offered)?.foreign == false
     }
 
     /** 0 = the same name, more = a guess, null = another product. */
@@ -211,15 +217,20 @@ object SameProduct {
      * A second try in the chains that found nothing: only the brand, because "Monster Ultra Fantasy Ruby Red" is
      * just "Monster Ruby Red" elsewhere. None for store brands, which other chains don't sell.
      */
-    fun brandQuery(product: Product): String? {
+    fun brandQuery(product: Product, chain: Chain): String? {
         val brand = product.brand?.takeUnless { it.any(Char::isDigit) } ?: return null
         if (SaleLine.isStoreBrand(product.key.chain, brand)) return null
-        val query = searchQuery(product.copy(name = brand))
+        val query = KnownNames.wholeRange(chain, Words.all(SearchTerms.searchText(product))) ?: searchQuery(product.copy(name = brand))
         return query.takeIf { it.isNotBlank() && Words.normalize(it) != Words.normalize(searchQuery(product)) }
     }
 }
 
-data class ChainPrice(val chain: Chain, val match: SameProductMatch?, val error: String?)
+/** [shop]: what the chain's own answer has. [own]: the price the user entered for this chain. */
+data class ChainPrice(val chain: Chain, val shop: SameProductMatch?, val error: String?, val own: SameProductMatch? = null) {
+    /** The one that counts. */
+    val match: SameProductMatch? get() = OwnPrice.choose(shop, own)
+    val isOwn: Boolean get() = own != null && match === own
+}
 
 /** One product's price in every chain, cheapest first (like a price comparison site). */
 data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>) {
@@ -235,6 +246,13 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
             val best = today.minOf { cost(it.match!!, byUnit) }
             return today.filter { cost(it.match!!, byUnit) == best }.mapTo(LinkedHashSet()) { it.chain }
         }
+
+    /** After the user entered a price for [chain] ([offer]), or deleted it (null). The shops' answers stay. */
+    fun withOwnPrice(chain: Chain, offer: Offer?): ProductComparison {
+        val own = offer?.let { SameProduct.find(reference.product, listOf(it)) }
+        val newReference = if (offer != null && offer.product.key == reference.product.key) offer else reference
+        return sorted(newReference, chains.map { if (it.chain == chain) it.copy(own = own) else it })
+    }
 
     /** Every chain that sells it today asks the same. */
     val samePriceEverywhere: Boolean get() = winners.size == chains.count { it.match?.offer?.available == true } && winners.isNotEmpty()
@@ -299,6 +317,9 @@ data class ChainBasket(
 
     private fun sum(cost: (SameProductMatch, Int) -> Cents) = Cents(found.entries.sumOf { (key, match) -> cost(match, count(key)).value })
 
+    /** Matches with a price the user entered. */
+    val entered: Int get() = found.values.count { OwnPrice.isOwn(it.offer.product.key) }
+
     /** Matches the user should check, because the names differ a little. */
     val uncertain: Int get() = found.values.count { !it.certain }
 }
@@ -354,14 +375,17 @@ class PriceCompareService(private val search: SearchService) {
         val results = search.searchRaw(SameProduct.searchQuery(reference.product), skip = setOf(own))
         val hits = results.associateTo(LinkedHashMap()) { it.chain to it }
         val without = hits.values.filter { it.error == null && SameProduct.worthAskingAgain(reference.product, it.offers) }.map { it.chain }
-        SameProduct.brandQuery(reference.product)?.takeIf { without.isNotEmpty() }?.let { query ->
+        without.groupBy { SameProduct.brandQuery(reference.product, it) }.forEach { (query, chains) ->
             // a failed second try leaves the first answer: that chain simply has no match
-            search.searchRaw(query, skip = hits.keys - without.toSet() + own).filter { it.error == null }.forEach { hits[it.chain] = it }
+            if (query != null) search.searchRaw(query, skip = hits.keys - chains.toSet() + own).filter { it.error == null }.forEach { hits[it.chain] = it }
         }
-        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
-            .map { (chain, match) -> ChainPrice(chain, match, hits.getValue(chain).error) }
-        val ownPrice = ChainPrice(own, SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true), null)
-        return ProductComparison.sorted(reference, listOf(ownPrice) + chains)
+        val entered = search.ownOffers().groupBy { it.product.key.chain }
+        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers }).map { (chain, match) ->
+            ChainPrice(chain, match, hits.getValue(chain).error, SameProduct.find(reference.product, entered[chain].orEmpty()))
+        }
+        val itself = SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true)
+        val here = if (OwnPrice.isOwn(reference.product.key)) ChainPrice(own, null, null, itself) else ChainPrice(own, itself, null)
+        return ProductComparison.sorted(reference, listOf(here) + chains)
     }
 
     /** [onProgress] gets (items done, items total). Requests to one chain still wait for each other (PoliteGate). */

@@ -10,6 +10,8 @@ import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.QuantityParser
 import at.koerb.model.RegionContext
+import at.koerb.compare.ProductName
+import at.koerb.sales.SaleLine
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
@@ -40,6 +42,9 @@ import kotlinx.serialization.json.JsonObject
  *   phone on 23.12.2026: 950 offers in food (30 pages) and 552 in drinks (18 pages).
  * - The shop never sends more than 32 hits per page, whatever `hitsPerPage` says (search and navigation, 23.12.2026);
  *   `paging.pageCount` is the number of pages at the size it really used.
+ * - Some names leave out the kind: the white Monster can is "Monster Energy" + "Energy Drink zero sugar", and only its
+ *   `slug` says "monster-energy-drink-ultra-white" (product 2020005440838, 23.12.2026), see [ProductName.completed].
+ *   The search only looks at the names, so it finds that can for "monster energy", not for "monster ultra white".
  * - `geoValues.available` is false for every product (online ordering, which Spar doesn't offer), so it is ignored.
  */
 class SparSource(
@@ -54,6 +59,10 @@ class SparSource(
         val body = load(query, page, PAGE_SIZE)
         return SearchPage(parseSearchResponse(body), hasMore(body, page))
     }
+
+    /** A name completed from the slug isn't one that Spar's search finds; the brand's products include it. */
+    override fun refreshQueries(product: Product): List<String> =
+        (listOf(product.name) + listOfNotNull(product.brand?.takeUnless { SaleLine.isStoreBrand(chain, it) })).distinct()
 
     override val hasSalesList: Boolean get() = true
 
@@ -99,6 +108,7 @@ class SparSource(
         private const val PAGE_SIZE = 32
         private val DEPARTMENTS = Departments("lebensmittel", "getraenke")
         private const val WEB_BASE = "https://www.spar.at/produktwelt/"
+        private val SLUG_ID = Regex("-p\\d+$")
 
         fun parseSearchResponse(body: String): List<Offer> {
             val root = lenientJson.parseToJsonElement(body).obj() ?: return emptyList()
@@ -110,7 +120,8 @@ class SparSource(
             val id = values.string("productId") ?: hit.obj()?.string("id")?.removePrefix("AT") ?: return null
             val brand = values.string("name1")?.trim()?.ifBlank { null }
             val title = values.string("name2")?.trim()?.ifBlank { null }
-            val name = listOfNotNull(brand, title).joinToString(" ").ifBlank { return null }
+            val slug = values.string("slug")
+            val name = ProductName.completed(brand, title, slug.orEmpty().replace(SLUG_ID, "")).ifBlank { return null }
             val quantity = values.string("name3")?.let(QuantityParser::parse)
 
             val markets = values["geoInformation"].arr().orEmpty().mapNotNull { it.obj() }
@@ -152,7 +163,7 @@ class SparSource(
                     quantity = quantity,
                     gtin = null, // the search doesn't return barcodes
                     imageUrl = values.string("productImage_assetUrl")?.replace("{size}", "500")?.replace("{ext}", "png"),
-                    webUrl = values.string("slug")?.let { WEB_BASE + it },
+                    webUrl = slug?.let { WEB_BASE + it },
                 ),
                 scope = PriceScope.National,
                 price = price,

@@ -6,8 +6,11 @@ import at.koerb.compare.SearchTerms
 import at.koerb.data.KoerbDatabase
 import at.koerb.data.KoerbRepository
 import at.koerb.history.HistoryImporter
+import at.koerb.compare.withOwn
+import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.Product
 import at.koerb.model.RegionContext
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.BasketRefresher
@@ -73,7 +76,7 @@ class AppContainer(
 
     /** For work the user started on a screen: goes on when the screen goes away. */
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, scanCompare::compare) }
+    internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, ::storeOwnPrice, scanCompare::compare) }
     internal val basketModel = BasketModel()
     internal val basketCompareModel by lazy {
         BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }, compare::compareBasket)
@@ -81,6 +84,13 @@ class AppContainer(
 
     internal val salesModel by lazy {
         SalesModel(uiScope) { force, onProgress -> withContext(Dispatchers.Default) { salesChecker.check(force, onProgress) } }
+    }
+
+    /** Stores [price] for [product] (see [at.koerb.compare.OwnPrice]), or deletes it (null). Returns all own prices. */
+    private suspend fun storeOwnPrice(product: Product, price: Cents?): List<Offer> {
+        if (price != null) repository.setOwnPrice(product, price) else repository.deleteOwnPrice(product.key)
+        basketCompareModel.close() // it was made without this price
+        return repository.ownOffers()
     }
 
     /** After a change of Bundesland or store: prices already on screen belong to the old one. */
@@ -125,23 +135,28 @@ class SearchService(
     /**
      * For the search screen: only hits that contain every search word, closest first. When a chain has none,
      * hits with most of the words are offered as similar; if it answers with nothing at all and the search
-     * has 3+ words, the chain is asked once more without the last word (Spar finds nothing for
-     * "monster ultra white" but has other Monster Ultra flavours). Hofer, dm and Penny send partial hits by themselves,
-     * so asking them again would only be one more request.
+     * has 3+ words, the chain is asked once more with a broader search, see [SearchTerms.broader] (Spar finds nothing
+     * for "monster ultra white" but has the can among its "monster energy"). Hofer, dm and Penny send partial hits by
+     * themselves, so asking them again would only be one more request.
      */
     suspend fun search(query: String): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
         val terms = SearchTerms(query)
-        return eachChain { source, region ->
+        val results = eachChain { source, region ->
             val hits = source.search(query, region)
             var split = terms.split(hits.distinctBy { it.product.key })
-            val broader = terms.broader()
+            val broader = terms.broader(source.chain)
             if (hits.isEmpty() && broader != null) {
                 split = terms.split(source.search(broader, region).distinctBy { it.product.key })
             }
             ChainSearchResult(source.chain, split.exact, similar = split.similar)
         }
+        val own = ownOffers()
+        return results.map { it.withOwn(own, terms) }
     }
+
+    /** The prices the user entered, of all chains. */
+    suspend fun ownOffers(): List<Offer> = repository.ownOffers()
 
     /** The chains' own answers, unfiltered, for matching code that judges the hits itself (scan, comparisons). */
     suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> =
