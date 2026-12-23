@@ -59,7 +59,7 @@ Assumptions I made. Change them if they're wrong:
 - Hofer's API answered 403 (Akamai) to every request from the Mac that day, but works from the phone. Not worked around.
 - The daily refresh ran on the phone every morning. Without the exact-alarm permission Android may run it up to an hour after 07:15 (07:22 that day).
 
-**22.12.2026, after 0.3.1 (not released, not yet tried on a phone), round 1:** six fixes from that phone test.
+**22.12.2026, round 1 (released in 0.4.0; tried on the phone on 23.12.2026):** six fixes from that phone test.
 - Search, results, scroll position and an open comparison survive tab changes, rotation and leaving the app (`ui/ScreenModels.kt`, kept by `AppContainer`). Changing the Bundesland or store clears them.
 - The back gesture goes from a comparison to the results, and from Korb / Einstellungen to Suche.
 - Light and dark theme follow the phone; status bar icons match (they were white on white).
@@ -67,14 +67,14 @@ Assumptions I made. Change them if they're wrong:
 - `CachedSource` reuses search answers for 10 minutes and pauses a chain for 5–60 minutes after 401/403/429 (dm answered 429 once during the test). Price checks always ask the shop, and stop at the first refusal.
 - Korb shows which chains didn't answer the last check and how old their prices are.
 
-**Round 2 (22.12.2026, not released, not yet tried on a phone):**
+**Round 2 (22.12.2026, released in 0.4.0; tried on the phone on 23.12.2026):**
 - **Price alarm** per product, with what else to report (every change, only drops, nothing). `AlertInput` checks the input.
 - **Quantities** (1–99, database version 3, never released on its own: `basket_items.count`). `MultiBuy.total` is exact: 1+1 and "2 um € 3" only cover full sets, "ab 2 Stk je" covers every piece. The basket comparison ranks by what the wanted quantities cost, and mentions when more pieces would be cheaper. Until 0.3.1 it ranked by the deal's price per item even for a single piece. Changing a quantity re-uses the comparison without asking the shops.
 - **Undo** after removing, with quantity and alarm.
 - **Pictures** (Coil, `createImageClient`: two at a time per server, an hour's pause after a refusal) and **"Zum Shop"** links. The links are built from the shops' own data but haven't been opened on a phone; MPREIS has none.
 - Checked without a phone: the screens were drawn on the Mac (Compose desktop, made-up shop answers) in light, dark, and narrow with 130 % text, and a version 2 database was upgraded with everything kept.
 
-**Sales of followed brands, tab "Aktionen" (22.12.2026, not released; tried on the phone on 23.12.2026):**
+**Sales of followed brands, tab "Aktionen" (22.12.2026, released in 0.4.0; tried on the phone on 23.12.2026):**
 - The user follows brands per chain (`SaleLine`): suggested own brands, or any typed name. The suggestions come from web searches, saved answers and general knowledge, not from the shops, and aren't complete.
 - `SalesChecker` runs once a day after the price check (`SalesWork`), when brands were added, or on "Jetzt prüfen" (not within 10 minutes). It searches for the brand page by page (`ChainSource.searchPage`), keeps the brand's products, and stops at the first page without any, after 8 pages at the latest. If the brand has more, the screen says so. A second spelling is tried only when the first finds nothing.
 - On sale = reduced, multi-buy deal or promotion text; everything at Lidl, whose site lists only weekly offers. Stored in `sale_lines` and `sale_offers` (database version 4). New sales are reported in one notification of their own channel, never on the first check.
@@ -92,9 +92,9 @@ Assumptions I made. Change them if they're wrong:
   - dm: no promotion seen in any answer.
   - Going through the whole range every day is out of the question.
 
-**Round 3 (23.12.2026, not released):** closed basket cards that open on a tap (`BasketModel`), results sorted by price or Grundpreis across all shops (`ResultOrder`), and a menu for the Bundesland. Checked on the phone, together with rounds 1 and 2 (alarm, quantities, undo, pictures, daily check by hand, cheapest shop).
+**Round 3 (23.12.2026, released in 0.4.0):** closed basket cards that open on a tap (`BasketModel`), results sorted by price or Grundpreis across all shops (`ResultOrder`), and a menu for the Bundesland. Checked on the phone, together with rounds 1 and 2 (alarm, quantities, undo, pictures, daily check by hand, cheapest shop).
 
-**The same product under another name (23.12.2026, not released):** "Monster Energy Ultra White" is just "Monster Energy Ultra" at MPREIS. `ProductName` turns brand and name into comparable words, `SameProduct` counts the differences; no difference is a sure match, a few on one side only are "unsicher", anything else is another product. The rules come from 474 real names (6 searches on the phone); sure matches among them rose from 244 to 491, and wrong ones like "Coca Cola" = "Coca Cola Cherry" or "Penne Rigate" = "Rigatoni" are gone. The examples are in `MatchingTest`.
+**The same product under another name (23.12.2026, released in 0.4.0):** "Monster Energy Ultra White" is just "Monster Energy Ultra" at MPREIS. `ProductName` turns brand and name into comparable words, `SameProduct` counts the differences; no difference is a sure match, a few on one side only are "unsicher", anything else is another product. The rules come from 474 real names (6 searches on the phone); sure matches among them rose from 244 to 491, and wrong ones like "Coca Cola" = "Coca Cola Cherry" or "Penne Rigate" = "Rigatoni" are gone. The examples are in `MatchingTest`.
 - Sugar-free, light, caffeine-free, gluten-free, vegan and wholegrain never match the normal kind. Pasta numbers and fat percentages must agree.
 - `KnownNames` holds what only fans know (so far Monster). Add facts there, not guesses.
 - An offer for several kinds ("Coca-Cola, Fanta oder Sprite" at Lidl, "Original, Zero od. Fanta" at PENNY) matches each of them, always as unsure.
