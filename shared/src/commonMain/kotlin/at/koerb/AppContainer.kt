@@ -3,6 +3,7 @@ package at.koerb
 import at.koerb.alerts.PriceChangeDetector
 import at.koerb.compare.PriceCompareService
 import at.koerb.compare.SearchTerms
+import at.koerb.data.KnownPrices
 import at.koerb.data.KoerbDatabase
 import at.koerb.data.KoerbRepository
 import at.koerb.data.isSameItemAs
@@ -51,7 +52,7 @@ class AppContainer(
     clock: Clock = Clock.System,
     imageHttp: () -> HttpClient = { createImageClient(clock = clock) },
 ) {
-    val repository = KoerbRepository(database.dao(), clock)
+    val repository = KoerbRepository(database.dao(), clock, KnownPrices.lidl)
 
     /** For product pictures only; created when the first one is shown (the daily check needs none). */
     internal val imageClient by lazy(imageHttp)
@@ -151,7 +152,8 @@ class SearchService(
             // a search for just a number would fit everything
             val known = if (terms.required.isEmpty()) emptyList() else repository.normalPrices(source.chain)
             val later = terms.split(known.filter { offer -> shown.none { it.product.isSameItemAs(offer.product) } })
-            val exact = now.exact + later.exact
+            // an old price for all kinds says nothing next to a closer hit
+            val exact = (now.exact.ifEmpty { now.allKinds } + later.exact).ifEmpty { later.allKinds }
             ChainSearchResult(source.chain, exact, similar = if (exact.isEmpty()) (now.similar + later.similar).take(SearchTerms.MAX_SIMILAR) else emptyList())
         }
     }

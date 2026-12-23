@@ -123,6 +123,8 @@ data class BasketEntry(
 class KoerbRepository(
     private val dao: KoerbDao,
     private val clock: Clock = Clock.System,
+    /** Normal prices from before this installation, see [KnownPrices]. */
+    private val pricesFromBefore: List<Offer> = emptyList(),
 ) {
     // --- settings ---
 
@@ -390,8 +392,14 @@ class KoerbRepository(
 
     private suspend fun knownNormalPrices(chain: Chain): List<Offer> {
         if (chain !in NORMAL_PRICE_CHAINS) return emptyList()
-        val oldest = (clock.now() - FORGET_NORMAL_PRICES).toEpochMilliseconds()
-        return dao.normalPrices(chain.name).filter { it.namedAtEpochMs >= oldest }.map { it.toOffer() }
+        val oldest = clock.now() - FORGET_NORMAL_PRICES
+        val own = dao.normalPrices(chain.name).filter { it.namedAtEpochMs >= oldest.toEpochMilliseconds() }.map { it.toOffer() }
+        val before = pricesFromBefore.filter { offer ->
+            val scope = offer.scope
+            offer.product.key.chain == chain && scope is PriceScope.NormalPrice && scope.named >= oldest.toLocalDateTime(RefreshPolicy.ZONE).date &&
+                own.none { it.product.isSameItemAs(offer.product) }
+        }
+        return own + before
     }
 
     /** When Körb last read everything that [chain] has on offer. */

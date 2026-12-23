@@ -75,7 +75,9 @@ object Words {
 data class RelevanceSplit(
     /** Hits that contain every search word, closest first. */
     val exact: List<Offer>,
-    /** Only when [exact] is empty: hits that contain most of the words. */
+    /** Only when [exact] is empty: offers for all kinds of the brand that was searched for ("versch. Sorten"). */
+    val allKinds: List<Offer>,
+    /** Only when there is nothing else: hits that contain most of the words. */
     val similar: List<Offer>,
 )
 
@@ -97,13 +99,14 @@ class SearchTerms(query: String) {
     }
 
     fun split(offers: List<Offer>): RelevanceSplit {
-        if (required.isEmpty()) return RelevanceSplit(offers, emptyList())
+        if (required.isEmpty()) return RelevanceSplit(offers, emptyList(), emptyList())
         val scored = offers.mapIndexed { index, offer -> score(offer, index) }
         val exact = scored.filter { it.matched == required.size }
             .sortedWith(compareByDescending<Scored> { it.optional }.thenBy { it.extra }.thenBy { it.index })
             .map { it.offer }
+        val allKinds = if (exact.isEmpty()) scored.map { it.offer }.filter(::isForAllKinds) else emptyList()
         val threshold = similarThreshold
-        val similar = if (exact.isNotEmpty() || threshold == null) {
+        val similar = if (exact.isNotEmpty() || allKinds.isNotEmpty() || threshold == null) {
             emptyList()
         } else {
             scored.filter { it.matched >= threshold || mayBeAnyKind(it.offer) }
@@ -111,7 +114,7 @@ class SearchTerms(query: String) {
                 .take(MAX_SIMILAR)
                 .map { it.offer }
         }
-        return RelevanceSplit(exact, similar)
+        return RelevanceSplit(exact, allKinds, similar)
     }
 
     /** A broader search for shops whose search needs every word: the brand's whole range, or the query without its last word. */
@@ -120,10 +123,13 @@ class SearchTerms(query: String) {
 
     /** "MONSTER Energy Drink" in Lidl's or PENNY's weekly offers usually means all kinds of the brand that was searched for. */
     private fun mayBeAnyKind(offer: Offer): Boolean {
-        if (offer.product.key.chain != Chain.LIDL && offer.product.key.chain != Chain.PENNY) return false
+        if (!offer.product.key.chain.listsOnlyOffers) return false
         val name = ProductName.of(offer.product)
         return name.isOnlyBrand && name.brand.all { word -> required.any { Spelling.same(it, word) } }
     }
+
+    /** "MONSTER Energy Drink versch. Sorten" says so itself, which makes it a hit for "monster ultra white". */
+    private fun isForAllKinds(offer: Offer): Boolean = mayBeAnyKind(offer) && ProductName.of(offer.product).severalKinds
 
     private data class Scored(val offer: Offer, val matched: Int, val optional: Int, val extra: Int, val index: Int)
 

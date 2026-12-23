@@ -6,6 +6,7 @@ import at.koerb.alerts.NotificationComposer
 import at.koerb.alerts.PriceEvent
 import at.koerb.compare.PriceCompareService
 import at.koerb.compare.verdict
+import at.koerb.data.KnownPrices
 import at.koerb.data.KoerbRepository
 import at.koerb.data.toPricePoints
 import at.koerb.model.Cents
@@ -21,6 +22,8 @@ import at.koerb.refresh.BasketRefresher
 import at.koerb.sales.NormalPriceReader
 import at.koerb.sales.SaleLine
 import at.koerb.sales.SalesChecker
+import at.koerb.scan.OpenFoodFactsClient
+import at.koerb.scan.ScanCompareService
 import at.koerb.sources.ChainSource
 import at.koerb.sources.LidlSource
 import at.koerb.sources.SearchPage
@@ -28,6 +31,7 @@ import at.koerb.ui.availabilityNote
 import at.koerb.ui.notFoundSentence
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
@@ -239,7 +243,51 @@ class NormalPriceTest {
         val match = PriceCompareService(search).compare(billaCan).chains.first { it.chain == Chain.LIDL }.match!!
         assertEquals(Cents(169), match.offer.price)
         assertFalse(match.certain)
-        assertEquals(1, lidlHits("monster ultra white").similar.size)
+        assertEquals(Cents(169), lidlHits("monster ultra white").offers.single().price)
+        assertTrue(lidlHits("red bull white edition").offers.isEmpty())
+    }
+
+    @Test fun aNewInstallationKnowsPricesFromBefore() = runTest {
+        assertEquals(KnownPrices.lidl.size, KnownPrices.lidl.map { it.product.key }.toSet().size)
+        assertTrue(KnownPrices.lidl.all { it.product.key.chain == Chain.LIDL && it.isNormalPrice && it.price.value > 0 })
+        lidl.offers = emptyList()
+        val repository = KoerbRepository(FakeDao(), clock, KnownPrices.lidl)
+        val search = SearchService(sources, repository)
+        suspend fun hits() = search.search("monster ultra white").first { it.chain == Chain.LIDL }.offers
+        val known = hits().single()
+        assertEquals(Cents(169), known.price)
+        assertEquals("derzeit nicht im Angebot · Normalpreis vom 06.10.2026", availabilityNote(Chain.LIDL, known.scope, known.available))
+        val match = PriceCompareService(search).compare(billaCan).chains.first { it.chain == Chain.LIDL }.match!!
+        assertEquals(Cents(169) to false, match.offer.price to match.certain)
+        assertTrue(repository.normalPrices(Chain.BILLA).isEmpty())
+
+        // next to the can itself, on offer or not, the price for all kinds isn't needed
+        lidl.offers = listOf(monster)
+        assertEquals(listOf(monster), hits())
+        lidl.offers = emptyList()
+        assertEquals(listOf(monster.product.name), hits().map { it.product.name })
+        lidl.offers = listOf(offer(Chain.LIDL, "8", "MONSTER Energy Drink versch. Sorten", "MONSTER", 84, before = 169, gtin = "5060337500401"))
+        assertEquals(listOf("8", "1"), hits().map { it.product.key.chainProductId })
+        lidl.offers = emptyList()
+        clock.now += 1.days
+
+        // what Lidl says from now on counts more
+        repository.rememberNormalPrices(listOf(offer(Chain.LIDL, "7", known.product.name, "MONSTER", 89, before = 179, gtin = "5060337500401")))
+        assertEquals(1, repository.normalPrices(Chain.LIDL).count { it.product.name == known.product.name })
+        assertEquals(Cents(179), repository.normalPrices(Chain.LIDL).first { it.product.name == known.product.name }.price)
+        clock.now += KoerbRepository.FORGET_NORMAL_PRICES + 1.days
+        assertTrue(repository.normalPrices(Chain.LIDL).isEmpty())
+    }
+
+    @Test fun aScanFindsTheNormalPrice() = runTest {
+        offerIsOver()
+        val openFoodFacts = OpenFoodFactsClient(HttpClient(MockEngine {
+            respond("""{"status":1,"product":{"product_name":"Monster Energy Ultra White","brands":"Monster","quantity":"500 ml"}}""")
+        }))
+        val scan = ScanCompareService(search, openFoodFacts).compare("5060337500401")
+        val best = scan.chains.first { it.chain == Chain.LIDL }.best!!.offer
+        assertEquals(Cents(169) to true, best.price to best.isNormalPrice)
+        assertEquals(Chain.LIDL, scan.winner?.chain)
     }
 
     @Test fun inTheBasketTheNormalPriceFollowsTheOffer() = runTest {

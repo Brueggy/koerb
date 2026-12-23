@@ -33,7 +33,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 | PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers |
 | MPREIS | ✅ works, with barcodes; prices come from one reference store for now |
 | dm | ✅ works, with barcodes, so scanned drugstore items match exactly |
-| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range. Körb remembers the normal prices those offers name and shows them, with their date, as "derzeit nicht im Angebot" |
+| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range. Körb remembers the normal prices those offers name (37 earlier ones are built in) and shows them, with their date, as "derzeit nicht im Angebot" |
 
 ## Build
 
