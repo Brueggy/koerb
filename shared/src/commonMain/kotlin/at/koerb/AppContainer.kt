@@ -52,7 +52,7 @@ class AppContainer(
     clock: Clock = Clock.System,
     imageHttp: () -> HttpClient = { createImageClient(clock = clock) },
 ) {
-    val repository = KoerbRepository(database.dao(), clock, KnownPrices.lidl)
+    val repository = KoerbRepository(database.dao(), clock, KnownPrices.all)
 
     /** For product pictures only; created when the first one is shown (the daily check needs none). */
     internal val imageClient by lazy(imageHttp)
@@ -138,7 +138,7 @@ class SearchService(
      * for "monster ultra white" but has the can among its "monster energy"). Hofer, dm and Penny send partial hits by
      * themselves, so asking them again would only be one more request.
      *
-     * Lidl shows nothing but offers. Products it isn't offering now follow with their last known normal price.
+     * Lidl and PENNY show little but offers. Products they aren't offering now follow with their last known normal price.
      */
     suspend fun search(query: String): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app

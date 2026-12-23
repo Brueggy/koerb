@@ -374,8 +374,12 @@ class KoerbRepository(
     /** Keeps the normal prices that [offers] name, for the time when they are over. Other shops show their normal prices anyway. */
     suspend fun rememberNormalPrices(offers: List<Offer>) {
         val now = clock.now().toEpochMilliseconds()
-        val named = offers.filter { it.product.key.chain in NORMAL_PRICE_CHAINS && !it.isNormalPrice }
-            .mapNotNull { offer -> offer.namedNormalPrice?.let { offer.product.toNormalPrice(it, now) } }
+        val today = PriceScope.NormalPrice(clock.now().toLocalDateTime(RefreshPolicy.ZONE).date)
+        val named = offers.filter { it.product.key.chain in NORMAL_PRICE_CHAINS }.mapNotNull { offer ->
+            // a normal price from an earlier day was remembered already, and keeps its date
+            val price = if (offer.isNormalPrice) offer.price.takeIf { offer.scope == today } else offer.namedNormalPrice
+            price?.let { offer.product.toNormalPrice(it, now) }
+        }
         if (named.isNotEmpty()) dao.upsertNormalPrices(named)
     }
 
@@ -467,7 +471,7 @@ class KoerbRepository(
         val RECHECK_UNMATCHED = 30.days
 
         /** Shops whose normal prices Körb only learns from their offers. */
-        val NORMAL_PRICE_CHAINS = setOf(Chain.LIDL)
+        val NORMAL_PRICE_CHAINS = Chain.entries.filterTo(LinkedHashSet()) { it.listsOnlyOffers }
 
         /** A normal price that wasn't named again for this long may be wrong by now. */
         val FORGET_NORMAL_PRICES = 180.days

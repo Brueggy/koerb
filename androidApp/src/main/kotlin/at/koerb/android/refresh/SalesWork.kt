@@ -14,7 +14,7 @@ import at.koerb.android.koerb
 import at.koerb.sales.SalesNotification
 import java.util.concurrent.TimeUnit
 
-/** Once a day after the price check (which goes first, as it's what the user waits for): what the followed brands and stores have on sale, and the normal prices in Lidl's offers. */
+/** Once a day after the price check (which goes first, as it's what the user waits for): what the followed brands and stores have on sale, and the normal prices in Lidl's and PENNY's offers. */
 object SalesWork {
     private const val UNIQUE_NAME = "sales-check"
 

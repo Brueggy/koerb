@@ -22,6 +22,7 @@ import at.koerb.refresh.BasketRefresher
 import at.koerb.sales.NormalPriceReader
 import at.koerb.sales.SaleLine
 import at.koerb.sales.SalesChecker
+import at.koerb.sales.isSale
 import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
 import at.koerb.sources.ChainSource
@@ -109,6 +110,45 @@ class LidlNormalPriceTest {
         assertEquals(Cents(299), onlyOld.price)
     }
 
+    @Test fun offersOnlyForLidlPlusAreMarked() {
+        // price.price is missing, and lidlPlus stands next to price
+        fun plus(title: String, price: String) = item(title, """"currencyCode":"EUR"""", """"lidlPlus":[{"price":{$price},"lidlPlusText":"Mit Lidl Plus"}],""").single()
+        val nuts = plus("ALESTO Nüsse", """"price":2.19,"packaging":{"text":"Ab 2 Stk. je 200 g (Einzeln = 2.99)"}""")
+        assertEquals(Cents(299), nuts.price) // a single pack costs this for everyone
+        assertEquals("ab 2 Stk je € 2,19 · nur mit Lidl Plus", nuts.promoText)
+        assertEquals(Cents(299), nuts.namedNormalPrice)
+        val cola = plus("COCA COLA Coca-Cola,Fanta oder Sprite", """"price":0.67,"packaging":{"text":"Ab 6 Stk. je 0,33 l"},"basePrice":{"text":"1 l = 2.03 | Einzeln = 1.39"}""")
+        assertEquals(Cents(139) to "330 ml", cola.namedNormalPrice to cola.product.quantity?.label())
+        // the old price there can be the manufacturer's, without a word about it
+        val ham = plus("Wiesentaler Toastschinken", """"price":1.99,"oldPrice":2.49,"packaging":{"text":"Je 200 g"}""")
+        assertEquals(listOf<Any?>(Cents(199), null, null, "nur mit Lidl Plus"), listOf(ham.price, ham.regularPrice, ham.namedNormalPrice, ham.promoText))
+        // for everyone, and cheaper with Lidl Plus: what everyone pays counts
+        val sprite = item("SPRITE Sprite", """"price":1.29,"packaging":{"text":"Je 1,5 l"}""", """"lidlPlus":[{"price":{"price":0.99,"oldPrice":2.49}}],""").single()
+        assertEquals(Cents(129) to null, sprite.price to sprite.promoText)
+        assertTrue(LidlSource.parseSearchResponse("""{"items":[{"gridbox":{"data":{"productId":1,"fullTitle":"Kaputt","price":{},"lidlPlus":[]}}}]}""").isEmpty())
+    }
+
+    @Test fun theUsualPackNextToABiggerOne() = runTest {
+        val eggs = item("- Eier aus Bodenhaltung", """"price":2.66,"packaging":{"text":"Je 12 Stück (Sortimentsprodukt: 10 Stk. = 2.66)"}""")
+        assertEquals(setOf("Eier aus Bodenhaltung" to null), eggs.map { it.product.name to it.product.brand }.toSet())
+        assertEquals(listOf("12 Stk" to Cents(266), "10 Stk" to Cents(266)), eggs.map { it.product.quantity?.label() to it.price })
+        assertEquals(listOf(PriceScope.National, PriceScope.NormalPrice(LocalDate(2026, 12, 23))), eggs.map { it.scope })
+        val tomatoes = item("Romatomaten", """"price":1.99,"packaging":{"text":"Je 750 g | 1 kg = 2.65 €"},"basePrice":{"text":"(Sortimentsprodukt: 500 g = 1.99 | 1 kg = 3.98)"}""")
+        assertEquals("500 g" to Cents(199), tomatoes.last().run { product.quantity?.label() to price })
+        assertEquals(2, eggs.map { it.product.key }.toSet().size)
+
+        val clock = DayClock(Instant.parse("2026-12-23T12:00:00Z"))
+        val repository = KoerbRepository(FakeDao(), clock)
+        repository.followLine(SaleLine.wholeStore(Chain.LIDL))
+        SalesChecker(repository, mapOf(Chain.LIDL to Shop(Chain.LIDL, eggs)), clock).check()
+        assertEquals("10 Stk", repository.normalPrices(Chain.LIDL).single().product.quantity?.label())
+        assertFalse(eggs.last().isSale)
+        // seen again later as a remembered price: keeps its date
+        clock.now += 5.days
+        repository.rememberNormalPrices(listOf(eggs.last()))
+        assertEquals(PriceScope.NormalPrice(LocalDate(2026, 12, 23)), repository.normalPrices(Chain.LIDL).single().scope)
+    }
+
     @Test fun severalKindsAreNamed() {
         val drink = item("MONSTER Energy Drink", """"price":0.84,"oldPrice":1.69,"packaging":{"text":"Je 0,5 l"}""", """"keyfacts":{"description":"<ul><li>Verschiedene Sorten</li></ul>"},""").single()
         assertEquals("MONSTER Energy Drink versch. Sorten", drink.product.name)
@@ -154,6 +194,20 @@ class NormalPriceTest {
         clock.now += 1.days
         assertTrue(reader.isDue())
         assertEquals(listOf(Cents(169)), repository.normalPrices(Chain.LIDL).map { it.price })
+    }
+
+    @Test fun pennyNamesItsNormalPricesToo() = runTest {
+        // PENNY's offer until 02.12.2026
+        val penny = Shop(Chain.PENNY, listOf(offer(Chain.PENNY, "p", "Monster Energy Drink versch. Sorten", "Monster", 85, before = 169)))
+        val sources = sources + (Chain.PENNY to penny)
+        val reader = NormalPriceReader(repository, sources, clock)
+        reader.readIfDue()
+        assertEquals(1 to 1, lidl.lists to penny.lists)
+        penny.offers = emptyList()
+        clock.now += 4.days
+        val hit = SearchService(sources, repository).search("monster ultra white").first { it.chain == Chain.PENNY }.offers.single()
+        assertEquals(Cents(169), hit.price)
+        assertEquals("derzeit nicht im Angebot · Normalpreis vom 19.12.2026", availabilityNote(Chain.PENNY, hit.scope, hit.available))
     }
 
     @Test fun aShopThatDoesNotAnswerIsLeftAlone() = runTest {
@@ -248,10 +302,10 @@ class NormalPriceTest {
     }
 
     @Test fun aNewInstallationKnowsPricesFromBefore() = runTest {
-        assertEquals(KnownPrices.lidl.size, KnownPrices.lidl.map { it.product.key }.toSet().size)
-        assertTrue(KnownPrices.lidl.all { it.product.key.chain == Chain.LIDL && it.isNormalPrice && it.price.value > 0 })
+        assertEquals(KnownPrices.all.size, KnownPrices.all.map { it.product.key }.toSet().size)
+        assertTrue(KnownPrices.all.all { it.product.key.chain.listsOnlyOffers && it.isNormalPrice && it.price.value > 0 })
         lidl.offers = emptyList()
-        val repository = KoerbRepository(FakeDao(), clock, KnownPrices.lidl)
+        val repository = KoerbRepository(FakeDao(), clock, KnownPrices.all)
         val search = SearchService(sources, repository)
         suspend fun hits() = search.search("monster ultra white").first { it.chain == Chain.LIDL }.offers
         val known = hits().single()

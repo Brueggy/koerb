@@ -9,8 +9,9 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 
 /**
- * Lidl's website shows only what is on offer, but many offers name the normal price ("statt € 1,69"). This reads the
- * whole list once a day, usually in one request, so that Körb still knows those prices when the offers are over.
+ * Lidl's and PENNY's websites show little more than what is on offer, but many offers name the normal price ("statt
+ * € 1,69"). This reads both lists once a day, in one to three requests each, so that Körb still knows those prices when
+ * the offers are over.
  */
 class NormalPriceReader(
     private val repository: KoerbRepository,

@@ -83,7 +83,8 @@ class SalesChecker(
         // a store always has something on sale: more likely the list has moved, so the last known sales stay
         check(list.offers.isNotEmpty()) { "die Liste der Aktionen ist leer" }
         repository.setOffersRead(line.chain, list.offers) // so that NormalPriceReader needn't ask for the same list again
-        return repository.storeSales(line, list.offers, list.offers.size, list.complete)
+        val sales = list.offers.filter { !it.isNormalPrice }
+        return repository.storeSales(line, sales, sales.size, list.complete)
     }
 
     private suspend fun checkBrand(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
