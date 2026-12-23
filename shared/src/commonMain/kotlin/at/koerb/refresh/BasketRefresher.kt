@@ -2,9 +2,14 @@ package at.koerb.refresh
 
 import at.koerb.alerts.PriceChangeDetector
 import at.koerb.alerts.PriceEvent
+import at.koerb.compare.announcing
+import at.koerb.data.BasketEntry
 import at.koerb.data.KoerbRepository
+import at.koerb.data.priceScope
 import at.koerb.data.toSnapshot
 import at.koerb.model.Chain
+import at.koerb.model.Offer
+import at.koerb.model.PriceScope
 import at.koerb.sources.ChainSource
 import at.koerb.sources.RefreshResult
 import at.koerb.sources.shopErrorText
@@ -66,9 +71,16 @@ class BasketRefresher(
                 when (val result = results[entry.product.key] ?: RefreshResult.Failed("keine Antwort")) {
                     is RefreshResult.Found -> {
                         checked++
+                        repository.setMissCount(key, 0)
+                        repository.rememberNormalPrices(listOf(result.offer))
+                        val normal = if (result.offer.available) null else repository.normalPrice(entry.product)
+                        if (normal != null) {
+                            // an offer that starts later: until then the normal price counts
+                            events += becameNormal(entry, normal.announcing(result.offer))
+                            continue
+                        }
                         val detected = detector.detect(watched, previous, result.offer.toSnapshot())
                         repository.recordObservation(result.offer)
-                        repository.setMissCount(key, 0)
                         events += if (detected.any { it is PriceEvent.Dropped }) {
                             // only now is the new price part of the history
                             val newLow = repository.priceStats(key).newLow
@@ -80,9 +92,15 @@ class BasketRefresher(
                     RefreshResult.NotFound -> {
                         checked++
                         val misses = entry.item.missCount + 1
-                        events += detector.detect(watched, previous, current = null, consecutiveMisses = misses)
                         repository.setMissCount(key, misses)
-                        if (misses == missesBeforeUnavailable) repository.recordUnavailable(key)
+                        val over = misses >= missesBeforeUnavailable || entry.hasNormalPrice
+                        val normal = if (over) repository.normalPrice(entry.product) else null
+                        if (normal != null) {
+                            events += becameNormal(entry, normal)
+                        } else {
+                            events += detector.detect(watched, previous, current = null, consecutiveMisses = misses)
+                            if (misses == missesBeforeUnavailable) repository.recordUnavailable(key)
+                        }
                     }
                     is RefreshResult.Failed -> failed[chain] = result.reason
                 }
@@ -92,5 +110,19 @@ class BasketRefresher(
         if (checked > 0 || entries.isEmpty()) repository.setLastSuccessfulRefresh(clock.now())
         repository.setRefreshProblems(startedAt, failed)
         RefreshReport(events, checked, failed, unsupported)
+    }
+
+    private val BasketEntry.hasNormalPrice: Boolean get() = latest?.priceScope() is PriceScope.NormalPrice
+
+    /** The product isn't on offer (any more), and its shop has named the [normal] price: that's what it costs now. */
+    private suspend fun becameNormal(entry: BasketEntry, normal: Offer): List<PriceEvent> {
+        val previous = entry.latest?.toSnapshot()
+        val events = when (previous?.available) {
+            // Körb has only learnt the price of something that was missing: it isn't back
+            false -> emptyList()
+            else -> detector.detect(entry.watchedItem(), previous, normal.toSnapshot())
+        }
+        repository.recordObservation(normal)
+        return events.map { if (it is PriceEvent.Rose) it.copy(offerOver = !entry.hasNormalPrice) else it }
     }
 }

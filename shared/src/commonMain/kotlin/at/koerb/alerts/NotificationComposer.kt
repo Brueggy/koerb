@@ -37,8 +37,8 @@ object NotificationComposer {
     private fun singleTitle(event: PriceEvent): String = when (event) {
         is PriceEvent.TargetReached -> "Zielpreis erreicht"
         is PriceEvent.Dropped -> "Preis gesunken"
-        is PriceEvent.Rose -> "Preis gestiegen"
-        is PriceEvent.Unavailable -> "Nicht mehr verfügbar"
+        is PriceEvent.Rose -> if (event.offerOver) "Nicht mehr im Angebot" else "Preis gestiegen"
+        is PriceEvent.Unavailable -> if (event.item.chain.listsOnlyOffers) "Nicht mehr im Angebot" else "Nicht mehr verfügbar"
         is PriceEvent.BackAvailable -> "Wieder verfügbar"
     }
 
@@ -55,9 +55,9 @@ object NotificationComposer {
                 "↓ ${item.productName} · $where ${event.new.format()} (vorher ${event.old.format()})$promo$low"
             }
             is PriceEvent.Rose ->
-                "↑ ${item.productName} · $where ${event.new.format()} (vorher ${event.old.format()})"
+                "↑ ${item.productName} · $where ${event.new.format()} (" + (if (event.offerOver) "Normalpreis, " else "") + "vorher ${event.old.format()})"
             is PriceEvent.Unavailable ->
-                "✕ ${item.productName} · bei $where derzeit nicht verfügbar"
+                "✕ ${item.productName} · bei $where derzeit " + if (item.chain.listsOnlyOffers) "nicht im Angebot" else "nicht verfügbar"
             is PriceEvent.BackAvailable ->
                 "✓ ${item.productName} · wieder bei $where, ${event.new.format()}"
         }

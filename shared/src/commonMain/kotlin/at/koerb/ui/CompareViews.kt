@@ -40,6 +40,7 @@ import at.koerb.compare.cheapestFirst
 import at.koerb.compare.verdict
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.PriceScope
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------- search results: a section per chain, or cheapest first
@@ -184,14 +185,29 @@ private fun OrderChip(order: ResultOrder, onSortBy: (ResultOrder) -> Unit) {
     }
 }
 
+/** A shop that shows nothing but offers may well sell what it doesn't show. */
+private val Chain.notFoundText: String get() = if (listsOnlyOffers) "derzeit nicht im Angebot" else "online nicht gefunden"
+
+internal fun notFoundSentence(chain: Chain): String =
+    listOfNotNull(chain.notFoundText.replaceFirstChar(Char::uppercase) + ".", chain.rangeNote).joinToString(" ")
+
+/** What to know about a price that you can't simply pay today; null if you can. */
+internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Boolean): String? = when {
+    scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot · Normalpreis vom ${formatDay(scope.named)}"
+    available -> null
+    chain?.listsOnlyOffers == true -> chain.notFoundText
+    else -> "derzeit nicht verfügbar"
+}
+
 @Composable
 private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {
     val result = row.result
     val hits = result.hits().size
     val summary = when {
         result.error != null -> "– ${result.error}"
-        hits == 0 -> "· online nicht gefunden"
-        result.offers.isEmpty() -> "· online nicht gefunden, $hits ähnliche"
+        hits == 0 -> "· ${result.chain.notFoundText}"
+        result.offers.isEmpty() -> "· ${result.chain.notFoundText}, $hits ähnliche"
+        result.offers.all { it.isNormalPrice } -> "· ${result.chain.notFoundText}, " + if (hits == 1) "Normalpreis bekannt" else "$hits Normalpreise"
         else -> "· $hits Treffer"
     }
     val selected = if (row.selected > 0) " · ${row.selected} im Korb" else ""
@@ -243,7 +259,7 @@ internal fun ProductComparisonView(
                 when {
                     chainPrice.error != null -> Text(chainPrice.error, style = MaterialTheme.typography.bodySmall)
                     match == null -> Text(
-                        listOfNotNull("Online nicht gefunden.", chainPrice.chain.rangeNote).joinToString(" "),
+                        notFoundSentence(chainPrice.chain),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     else -> OfferCard(
@@ -311,7 +327,7 @@ private fun BasketCompareResult(comparison: BasketComparison) {
     comparison.ranked.forEach { ChainBasketRow(it, n) }
     comparison.chains.filter { it.found.isEmpty() }.forEach { chain ->
         Text(
-            "${chain.chain.displayName}: " + (chain.error ?: "nichts davon gefunden"),
+            "${chain.chain.displayName}: " + (chain.error ?: if (chain.chain.listsOnlyOffers) "nichts davon im Angebot" else "nichts davon gefunden"),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp),
         )
@@ -330,6 +346,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
             buildString {
                 append("${chain.found.size} von $items Produkten")
                 if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
+                if (chain.atNormalPrice > 0) append(" · ${chain.atNormalPrice} nicht im Angebot, zum Normalpreis")
                 if (chain.dealTotal < chain.total) append(" · mit allen Mengenaktionen ${chain.dealTotal.format()}")
                 if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
             },
@@ -345,6 +362,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                             (if (count > 1) "$count × " else "") + offer.product.name,
                             offer.product.quantity?.label(),
                             offer.multiBuy?.label(),
+                            "nicht im Angebot".takeIf { offer.isNormalPrice },
                             "unsicher".takeIf { !match.certain },
                             "andere Größe".takeIf { match.sameSize == false },
                         ).joinToString(" · "),

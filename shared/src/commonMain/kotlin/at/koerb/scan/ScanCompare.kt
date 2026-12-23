@@ -2,6 +2,7 @@ package at.koerb.scan
 
 import at.koerb.ChainSearchResult
 import at.koerb.SearchService
+import at.koerb.compare.announcing
 import at.koerb.model.Chain
 import at.koerb.model.QuantityParser
 import at.koerb.sources.lenientJson
@@ -95,11 +96,18 @@ class ScanCompareService(
             reference = reference,
             chains = results.map { result ->
                 val ranked = ProductMatcher.rank(matchAgainst, result.offers)
-                val best = ranked.firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                val offered = ranked.firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                val best = if (offered?.offer?.available == true || result.error != null) {
+                    offered
+                } else {
+                    // not on offer today, but the shop may have named the normal price
+                    ProductMatcher.rank(matchAgainst, result.normalPrices).firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                        ?.let { it.copy(offer = it.offer.announcing(offered?.offer)) } ?: offered
+                }
                 ChainComparison(
                     chain = result.chain,
                     best = best,
-                    alternatives = ranked.filter { it !== best }.take(3),
+                    alternatives = ranked.filter { it !== offered }.take(3),
                     error = result.error,
                 )
             },

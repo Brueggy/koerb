@@ -37,6 +37,11 @@ import kotlin.time.Instant
  *    application/json gets HTTP 401 with an empty body (found 22.12.2026), so this adapter accepts any type.
  *  - "Ab 4 Stk. je 250 ml (Einzeln = 1.59)" and "Bei 6 Stk. je …" (packaging, 23.12.2026): price.price only counts from
  *    4 items on, one costs 1.59. In "Je 20x 0,5 l (Einzeln = 1.34)" the price is the crate's and 1.34 a bottle's.
+ *    The single price can also stand in price.basePrice.text ("1 kg = 5.20 | Einzeln = 0.75"), or only in price.oldPrice.
+ *  - price.oldPrice is Lidl's own normal price. A manufacturer's recommended price only comes as price.discount.deletedPrice
+ *    with fromRecommendedPrice, and isn't used here. (This and the next two points: a public project's copy of 10.11.2026.)
+ *  - keyfacts.description is an HTML list of remarks; "Verschiedene Sorten" is said only there.
+ *  - Offers only for Lidl Plus users have no price.price, just lidlPlus[].price. They are left out.
  *  - keyfacts.supplementalDescription is a note in HTML ("<p>REGIONAL ERH&Auml;LTLICH</p>"), or the brand in the old API.
  *  - Everything on sale: the same call without `q`, with category.id=[FOOD_CATEGORY] ("Essen & Trinken", the value
  *    in the capture's category facet; maxfetchsize is 1000). Tried on the phone on 23.12.2026: 92 offers.
@@ -57,6 +62,8 @@ class LidlSource(
         val body = load(query, page * PAGE_SIZE, PAGE_SIZE)
         return SearchPage.of(parseSearchResponse(body, clock.now()), intIn(body, "numFound"), page, PAGE_SIZE)
     }
+
+    override fun refreshQueries(product: Product): List<String> = listOf(product.name.removeSuffix(SEVERAL_KINDS))
 
     override val hasSalesList: Boolean get() = true
 
@@ -85,6 +92,10 @@ class LidlSource(
 
         /** "Essen & Trinken" */
         const val FOOD_CATEGORY = "10068374"
+
+        /** Added to the name of an offer for all kinds of a product; Lidl's search doesn't know these words. */
+        private const val SEVERAL_KINDS = " versch. Sorten"
+        private val severalKinds = Regex("verschiedene\\s+sorten", RegexOption.IGNORE_CASE)
         private const val WEB_BASE = "https://www.lidl.at"
 
         fun parseSearchResponse(body: String, now: Instant = Clock.System.now()): List<Offer> {
@@ -106,14 +117,16 @@ class LidlSource(
             val regional = "nur regional erhältlich".takeIf { note?.contains("regional", ignoreCase = true) == true }
             val brand = item.string("brand", "name") ?: supplemental
             val prefix = supplemental ?: brand
-            val name = if (prefix == null || title.contains(prefix, ignoreCase = true)) title else "$prefix $title"
+            val fullName = if (prefix == null || title.contains(prefix, ignoreCase = true)) title else "$prefix $title"
+            val several = item.string("keyfacts", "description")?.let(severalKinds::containsMatchIn) == true
+            val name = if (several) fullName + SEVERAL_KINDS else fullName
 
             val shown = item.double("price", "price")?.let(Cents::ofEuros) ?: return null
             if (shown.value <= 0) return null
             val packaging = item.string("price", "packaging", "text")
-            val deal = packaging?.let { quantityDeal(it, shown) }
+            val old = item.double("price", "oldPrice")?.let(Cents::ofEuros)
+            val deal = packaging?.let { quantityDeal(it, item.string("price", "basePrice", "text"), old, shown) }
             val price = deal?.single ?: shown
-            val old = item.double("price", "oldPrice")?.let(Cents::ofEuros)?.takeIf { deal == null }
             val discount = item.string("price", "discount", "discountText")
                 ?: item.string("price", "discount", "percentageDiscount")?.let { "-$it %" }
             val badge = item.at("stockAvailability", "badgeInfo", "badges").arr()?.firstOrNull()?.obj()?.string("text")
@@ -151,13 +164,18 @@ class LidlSource(
         /** What one item costs and the deal in words that MultiBuy reads. */
         private class QuantityDeal(val single: Cents, val text: String)
 
-        private val dealText = Regex("""(ab|bei)\s+(\d+)\s*stk\.?\s*je\b.*\(\s*einzeln\s*=\s*([\d.,]+)\s*\)""", RegexOption.IGNORE_CASE)
+        private val dealText = Regex("""(ab|bei)\s+(\d+)\s*stk\.?\s*je\b""", RegexOption.IGNORE_CASE)
+        private val singlePrice = Regex("""einzeln\s*=\s*(\d+(?:[.,]\d+)?)""", RegexOption.IGNORE_CASE)
 
-        /** "Ab 4 Stk. je 250 ml (Einzeln = 1.59)", where [each] is the price per item from 4 on. */
-        private fun quantityDeal(packaging: String, each: Cents): QuantityDeal? {
-            val (word, number, singleText) = dealText.find(packaging)?.destructured ?: return null
+        /**
+         * "Ab 4 Stk. je 250 ml (Einzeln = 1.59)", where [each] is the price per item from 4 on. The single price is
+         * sometimes in [basePrice] instead, or it's the [old] one.
+         */
+        private fun quantityDeal(packaging: String, basePrice: String?, old: Cents?, each: Cents): QuantityDeal? {
+            val (word, number) = dealText.find(packaging)?.destructured ?: return null
             val count = number.toIntOrNull()?.takeIf { it >= 2 } ?: return null
-            val single = Cents.parseEuros(singleText)?.takeIf { it > each } ?: return null
+            val named = listOfNotNull(packaging, basePrice).firstNotNullOfOrNull { singlePrice.find(it) }?.groupValues?.get(1)
+            val single = (named?.let(Cents::parseEuros) ?: old)?.takeIf { it > each } ?: return null
             // "Bei 6 Stk.": only full sets
             val fullSets = word.equals("bei", ignoreCase = true)
             return QuantityDeal(single, if (fullSets) "$count um ${Cents(each.value * count).format()}" else "ab $count Stk je ${each.format()}")

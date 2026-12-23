@@ -26,13 +26,16 @@ import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
+import at.koerb.refresh.RefreshPolicy
 import at.koerb.sales.FollowedLine
 import at.koerb.sales.SaleLine
 import at.koerb.sales.SaleOffer
+import at.koerb.scan.ProductMatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -87,12 +90,12 @@ data class HistoryImportStatus(
 )
 
 /**
- * One product's observations (ordered by id) as price points. Only rows with the newest row's price scope
+ * One product's observations (ordered by id) as price points. Only rows from the newest row's price area
  * count: after switching from the online price to a store, the old online prices aren't comparable.
  */
 fun List<PriceObservationEntity>.toPricePoints(): List<PricePoint> {
-    val scope = maxByOrNull { it.id }?.scope ?: return emptyList()
-    return filter { it.scope == scope }
+    val area = maxByOrNull { it.id }?.priceScope()?.area ?: return emptyList()
+    return filter { it.priceScope().area == area }
         .sortedBy { it.id }
         .map { PricePoint(Instant.fromEpochMilliseconds(it.observedAtEpochMs), Cents(it.priceCents), it.available) }
 }
@@ -364,6 +367,49 @@ class KoerbRepository(
 
     suspend fun setSalesError(line: SaleLine, error: String) = dao.setSaleLineError(line.key, error)
 
+    // --- normal prices of shops that show nothing but offers ---
+
+    /** Keeps the normal prices that [offers] name, for the time when they are over. Other shops show their normal prices anyway. */
+    suspend fun rememberNormalPrices(offers: List<Offer>) {
+        val now = clock.now().toEpochMilliseconds()
+        val named = offers.filter { it.product.key.chain in NORMAL_PRICE_CHAINS && !it.isNormalPrice }
+            .mapNotNull { offer -> offer.namedNormalPrice?.let { offer.product.toNormalPrice(it, now) } }
+        if (named.isNotEmpty()) dao.upsertNormalPrices(named)
+    }
+
+    /** Every product once at the normal price that [chain] named last, for products that aren't on offer now. Newest first. */
+    suspend fun normalPrices(chain: Chain): List<Offer> {
+        val seen = HashSet<Any>()
+        // a shop can give the same product another number in its next offer
+        return knownNormalPrices(chain).filter { offer -> seen.add(offer.product.gtin?.let(ProductMatcher::normalizeGtin) ?: (offer.product.name to offer.product.quantity)) }
+    }
+
+    /** What [product] costs when it isn't on offer, or null if its shop hasn't named that yet. */
+    suspend fun normalPrice(product: Product): Offer? =
+        knownNormalPrices(product.key.chain).firstOrNull { it.product.isSameItemAs(product) }?.copy(product = product.copy(webUrl = null))
+
+    private suspend fun knownNormalPrices(chain: Chain): List<Offer> {
+        if (chain !in NORMAL_PRICE_CHAINS) return emptyList()
+        val oldest = (clock.now() - FORGET_NORMAL_PRICES).toEpochMilliseconds()
+        return dao.normalPrices(chain.name).filter { it.namedAtEpochMs >= oldest }.map { it.toOffer() }
+    }
+
+    /** When Körb last read everything that [chain] has on offer. */
+    suspend fun offersReadAt(chain: Chain): Instant? = dao.setting(offersReadKey(chain))?.toLongOrNull()?.let(Instant::fromEpochMilliseconds)
+
+    /** When it last tried to, successfully or not. */
+    suspend fun offersTriedAt(chain: Chain): Instant? = dao.setting(offersTriedKey(chain))?.toLongOrNull()?.let(Instant::fromEpochMilliseconds)
+
+    suspend fun setOffersTried(chain: Chain) = dao.putSetting(SettingEntity(offersTriedKey(chain), clock.now().toEpochMilliseconds().toString()))
+
+    /** [offers]: everything that [chain] has on offer now. */
+    suspend fun setOffersRead(chain: Chain, offers: List<Offer>) {
+        if (chain !in NORMAL_PRICE_CHAINS) return
+        rememberNormalPrices(offers)
+        dao.deleteNormalPricesBefore((clock.now() - FORGET_NORMAL_PRICES).toEpochMilliseconds())
+        dao.putSetting(SettingEntity(offersReadKey(chain), clock.now().toEpochMilliseconds().toString()))
+    }
+
     // --- observations ---
 
     /** Stores the product and, if anything changed since the newest observation, a new history row. */
@@ -411,6 +457,14 @@ class KoerbRepository(
 
         /** Products the archive didn't have are looked up again after this long, with the next download. */
         val RECHECK_UNMATCHED = 30.days
+
+        /** Shops whose normal prices Körb only learns from their offers. */
+        val NORMAL_PRICE_CHAINS = setOf(Chain.LIDL)
+
+        /** A normal price that wasn't named again for this long may be wrong by now. */
+        val FORGET_NORMAL_PRICES = 180.days
+        private fun offersReadKey(chain: Chain) = "offers_read_${chain.name}"
+        private fun offersTriedKey(chain: Chain) = "offers_tried_${chain.name}"
         private fun storeKey(chain: Chain) = "store_id_${chain.name}"
         private fun String.toBundesland(): Bundesland? = runCatching { Bundesland.valueOf(this) }.getOrNull()
     }
@@ -459,6 +513,33 @@ private fun quantityOf(amount: Double?, unit: String?): Quantity? {
     val baseUnit = BaseUnit.entries.firstOrNull { it.name == unit } ?: return null
     return amount?.let { Quantity(it, baseUnit) }
 }
+
+/** The same thing in the same shop, also when the shop has given it another number since. */
+fun Product.isSameItemAs(other: Product): Boolean = key == other.key || key.chain == other.key.chain && when {
+    gtin != null && other.gtin != null -> ProductMatcher.normalizeGtin(gtin) == ProductMatcher.normalizeGtin(other.gtin)
+    else -> name == other.name && quantity == other.quantity
+}
+
+private fun Product.toNormalPrice(price: Cents, namedAt: Long) = NormalPriceEntity(
+    productKey = key.asString(),
+    chain = key.chain.name,
+    chainProductId = key.chainProductId,
+    name = name,
+    brand = brand,
+    quantityAmount = quantity?.amount,
+    quantityUnit = quantity?.unit?.name,
+    gtin = gtin,
+    imageUrl = imageUrl,
+    priceCents = price.value,
+    namedAtEpochMs = namedAt,
+)
+
+/** Without the shop's page, which is gone when the offer is over. */
+private fun NormalPriceEntity.toOffer() = Offer(
+    Product(ProductKey(Chain.valueOf(chain), chainProductId), name, brand, quantityOf(quantityAmount, quantityUnit), gtin, imageUrl),
+    PriceScope.NormalPrice(Instant.fromEpochMilliseconds(namedAtEpochMs).toLocalDateTime(RefreshPolicy.ZONE).date),
+    Cents(priceCents),
+)
 
 private fun Offer.toSaleEntity(line: SaleLine, firstSeenAt: Long) = SaleOfferEntity(
     lineKey = line.key,

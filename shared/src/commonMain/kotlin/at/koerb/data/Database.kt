@@ -124,6 +124,23 @@ data class SaleOfferEntity(
     val firstSeenAtEpochMs: Long,
 )
 
+/** What a product costs when it isn't on offer, as named in its last offer, for shops that show nothing but offers. */
+@Entity(tableName = "normal_prices")
+data class NormalPriceEntity(
+    @PrimaryKey val productKey: String,
+    val chain: String,
+    val chainProductId: String,
+    val name: String,
+    val brand: String?,
+    val quantityAmount: Double?,
+    val quantityUnit: String?,
+    val gtin: String?,
+    val imageUrl: String?,
+    val priceCents: Long,
+    /** When the shop last named it. */
+    val namedAtEpochMs: Long,
+)
+
 @Entity(tableName = "settings")
 data class SettingEntity(
     @PrimaryKey val name: String,
@@ -327,6 +344,16 @@ interface KoerbDao {
         deleteSaleOffersOf(chain)
     }
 
+    @Upsert
+    suspend fun upsertNormalPrices(prices: List<NormalPriceEntity>)
+
+    /** Newest first. */
+    @Query("SELECT * FROM normal_prices WHERE chain = :chain ORDER BY namedAtEpochMs DESC, productKey")
+    suspend fun normalPrices(chain: String): List<NormalPriceEntity>
+
+    @Query("DELETE FROM normal_prices WHERE namedAtEpochMs < :before")
+    suspend fun deleteNormalPricesBefore(before: Long)
+
     @Query("SELECT value FROM settings WHERE name = :name")
     suspend fun setting(name: String): String?
 
@@ -344,12 +371,14 @@ interface KoerbDao {
     entities = [
         ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class,
         ImportedPriceEntity::class, HistoryImportEntity::class, SaleLineEntity::class, SaleOfferEntity::class,
+        NormalPriceEntity::class,
     ],
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // imported_prices, history_imports
         AutoMigration(from = 2, to = 3), // basket_items.count
         AutoMigration(from = 3, to = 4), // sale_lines, sale_offers
+        AutoMigration(from = 4, to = 5), // normal_prices
     ],
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)

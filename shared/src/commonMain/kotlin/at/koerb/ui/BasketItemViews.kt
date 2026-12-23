@@ -46,6 +46,7 @@ import at.koerb.data.targetReached
 import at.koerb.history.PriceStats
 import at.koerb.model.BaseUnit
 import at.koerb.model.Cents
+import at.koerb.model.Chain
 import at.koerb.model.PriceScope
 import at.koerb.model.Quantity
 import kotlin.time.Instant
@@ -74,10 +75,10 @@ internal fun BasketRowCard(
                     val packSize = row.quantityAmount?.let { amount ->
                         row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)).label() }.getOrNull() }
                     }
-                    val scope = row.scope?.takeIf { open }?.let { PriceScope.parse(it).label() }
-                    Text(listOfNotNull(chainName(row.chain), packSize, scope).joinToString(" · "), style = small)
+                    val scope = row.scope?.let(PriceScope::parse)
+                    Text(listOfNotNull(chainName(row.chain), packSize, scope?.takeIf { open }?.label()).joinToString(" · "), style = small)
                     row.promoText?.let { Text(it, style = small, color = colors.primary) }
-                    if (row.available == false) Text("derzeit nicht verfügbar", style = small)
+                    availabilityNote(Chain.entries.firstOrNull { it.name == row.chain }, scope, row.available != false)?.let { Text(it, style = small) }
                     if (outdated) {
                         val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
                         Text("Preis vom $seen", style = small, color = colors.error)

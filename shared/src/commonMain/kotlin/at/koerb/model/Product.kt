@@ -36,6 +36,12 @@ data class Offer(
     val available: Boolean = true,
 ) {
     val isPromo: Boolean get() = regularPrice != null && regularPrice > price
+
+    /** Not on offer now: [price] is the normal price that the shop named earlier. */
+    val isNormalPrice: Boolean get() = scope is PriceScope.NormalPrice
+
+    /** The normal price that this offer names: "statt € 1,69", or what a single one costs next to a multi-buy deal. */
+    val namedNormalPrice: Cents? get() = regularPrice?.takeIf { it > price } ?: price.takeIf { multiBuy != null }
     val unitPrice: UnitPrice? get() = product.quantity?.unitPrice(price)
 
     /** A multi-buy deal ("1+1", "ab 2 Stk je € 2,49") found in [promoText]. */

@@ -200,5 +200,5 @@ internal fun HistoryImportSettings(container: AppContainer, platform: PlatformAc
     }
 }
 
-private fun formatDay(day: LocalDate): String =
+internal fun formatDay(day: LocalDate): String =
     "${day.day.toString().padStart(2, '0')}.${day.month.number.toString().padStart(2, '0')}.${day.year}"

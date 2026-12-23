@@ -305,6 +305,9 @@ data class ChainBasket(
 
     private fun sum(cost: (SameProductMatch, Int) -> Cents) = Cents(found.entries.sumOf { (key, match) -> cost(match, count(key)).value })
 
+    /** Products that aren't on offer now, at the normal price the shop named earlier. */
+    val atNormalPrice: Int get() = found.values.count { it.offer.isNormalPrice }
+
     /** Matches the user should check, because the names differ a little. */
     val uncertain: Int get() = found.values.count { !it.certain }
 }
@@ -353,6 +356,16 @@ data class BasketComparison(val items: List<Product>, val chains: List<ChainBask
     }
 }
 
+/** This normal price, valid until [next] starts: "bald € 0,84 · in der Filiale von 28.12. - 29.12.". */
+internal fun Offer.announcing(next: Offer?): Offer {
+    if (next == null) return this
+    val dates = next.promoText?.split(" · ")?.firstOrNull { it.startsWith("in der Filiale") }
+    return copy(
+        product = product.copy(webUrl = next.product.webUrl),
+        promoText = listOfNotNull("bald ${next.bestItemPrice.format()}", dates).joinToString(" · "),
+    )
+}
+
 /** Compares a product, or the whole basket, across every chain in the Bundesland. */
 class PriceCompareService(private val search: SearchService) {
     suspend fun compare(reference: Offer): ProductComparison {
@@ -364,8 +377,19 @@ class PriceCompareService(private val search: SearchService) {
             // a failed second try leaves the first answer: that chain simply has no match
             if (query != null) search.searchRaw(query, skip = hits.keys - chains.toSet() + own).filter { it.error == null }.forEach { hits[it.chain] = it }
         }
-        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
-            .map { (chain, match) -> ChainPrice(chain, match, hits.getValue(chain).error) }
+        val offered = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
+        // not on offer today, but the shop has named the normal price
+        val normal = hits.values.filter { it.error == null && it.normalPrices.isNotEmpty() && offered[it.chain]?.offer?.available != true }
+        val usual = if (normal.isEmpty()) {
+            emptyMap()
+        } else {
+            SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers } + normal.associate { it.chain to it.normalPrices })
+                .filterKeys { chain -> normal.any { it.chain == chain } }
+        }
+        val chains = offered.map { (chain, match) ->
+            val normalMatch = usual[chain]?.let { it.copy(offer = it.offer.announcing(match?.offer)) }
+            ChainPrice(chain, normalMatch ?: match, hits.getValue(chain).error)
+        }
         val ownPrice = ChainPrice(own, SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true), null)
         return ProductComparison.sorted(reference, listOf(ownPrice) + chains)
     }

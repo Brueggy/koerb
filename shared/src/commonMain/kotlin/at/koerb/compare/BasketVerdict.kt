@@ -27,6 +27,9 @@ fun BasketComparison.verdict(): BasketVerdict {
             val which = deals.take(2).joinToString { "${it.product.name} ${it.multiBuy!!.label()}" } + if (deals.size > 2) " …" else ""
             add("Noch günstiger mit mehr Stück: ${withDeals.chain.displayName}, umgerechnet ${withDeals.dealTotal.format()} für deine Menge ($which)")
         }
+        if (best.atNormalPrice > 0) {
+            add("${best.atNormalPrice} von $n Preisen bei ${best.chain.displayName} sind Normalpreise aus früheren Aktionen: derzeit nicht im Angebot.")
+        }
         if (best.uncertain > 0) {
             add("${best.uncertain} von $n Treffern bei ${best.chain.displayName} unsicher: bitte antippen und prüfen.")
             complete.firstOrNull { it.uncertain == 0 }?.let { add("Nur mit sicheren Treffern: ${it.chain.displayName} ${it.total.format()}") }

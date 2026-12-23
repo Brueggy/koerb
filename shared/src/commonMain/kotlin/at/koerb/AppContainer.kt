@@ -5,12 +5,14 @@ import at.koerb.compare.PriceCompareService
 import at.koerb.compare.SearchTerms
 import at.koerb.data.KoerbDatabase
 import at.koerb.data.KoerbRepository
+import at.koerb.data.isSameItemAs
 import at.koerb.history.HistoryImporter
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.RegionContext
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.BasketRefresher
+import at.koerb.sales.NormalPriceReader
 import at.koerb.sales.SalesChecker
 import at.koerb.scan.OpenFoodFactsClient
 import at.koerb.scan.ScanCompareService
@@ -69,6 +71,7 @@ class AppContainer(
     val compare = PriceCompareService(search)
     val refresher = BasketRefresher(repository, sources, PriceChangeDetector(), clock)
     val salesChecker = SalesChecker(repository, sources, clock)
+    val normalPriceReader = NormalPriceReader(repository, sources, clock)
     val historyImporter = HistoryImporter(repository, http)
 
     /** For work the user started on a screen: goes on when the screen goes away. */
@@ -115,6 +118,11 @@ data class ChainSearchResult(
     val error: String? = null,
     /** Only when [offers] is empty: hits that match most of the search words. */
     val similar: List<Offer> = emptyList(),
+    /**
+     * Only from [SearchService.searchRaw]: every normal price known for a shop that shows nothing but offers, whatever
+     * was searched for. For products that [offers] doesn't have.
+     */
+    val normalPrices: List<Offer> = emptyList(),
 )
 
 /** Searches all chains that exist in the user's Bundesland, in parallel; one failing chain doesn't hide the others. */
@@ -128,24 +136,32 @@ class SearchService(
      * has 3+ words, the chain is asked once more with a broader search, see [SearchTerms.broader] (Spar finds nothing
      * for "monster ultra white" but has the can among its "monster energy"). Hofer, dm and Penny send partial hits by
      * themselves, so asking them again would only be one more request.
+     *
+     * Lidl shows nothing but offers. Products it isn't offering now follow with their last known normal price.
      */
     suspend fun search(query: String): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
         val terms = SearchTerms(query)
         return eachChain { source, region ->
             val hits = source.search(query, region)
-            var split = terms.split(hits.distinctBy { it.product.key })
             val broader = terms.broader(source.chain)
-            if (hits.isEmpty() && broader != null) {
-                split = terms.split(source.search(broader, region).distinctBy { it.product.key })
-            }
-            ChainSearchResult(source.chain, split.exact, similar = split.similar)
+            val shown = (if (hits.isEmpty() && broader != null) source.search(broader, region) else hits).distinctBy { it.product.key }
+            repository.rememberNormalPrices(shown)
+            val now = terms.split(shown)
+            // a search for just a number would fit everything
+            val known = if (terms.required.isEmpty()) emptyList() else repository.normalPrices(source.chain)
+            val later = terms.split(known.filter { offer -> shown.none { it.product.isSameItemAs(offer.product) } })
+            val exact = now.exact + later.exact
+            ChainSearchResult(source.chain, exact, similar = if (exact.isEmpty()) (now.similar + later.similar).take(SearchTerms.MAX_SIMILAR) else emptyList())
         }
     }
 
     /** The chains' own answers, unfiltered, for matching code that judges the hits itself (scan, comparisons). */
-    suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> =
-        eachChain(skip) { source, region -> ChainSearchResult(source.chain, source.search(query, region)) }
+    suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> = eachChain(skip) { source, region ->
+        val offers = source.search(query, region)
+        repository.rememberNormalPrices(offers)
+        ChainSearchResult(source.chain, offers, normalPrices = repository.normalPrices(source.chain))
+    }
 
     private suspend fun eachChain(
         skip: Set<Chain> = emptySet(),

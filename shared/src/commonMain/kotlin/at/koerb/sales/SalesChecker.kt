@@ -78,28 +78,12 @@ class SalesChecker(
     private suspend fun checkLine(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> =
         if (line.wholeStore) checkStore(line, source, region) else checkBrand(line, source, region)
 
-    /** Reads the shop's list of everything on sale. */
     private suspend fun checkStore(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
-        val found = LinkedHashMap<ProductKey, Offer>()
-        var page = 0
-        var asked = 0
-        var more = true
-        var repeated = false
-        var before = emptySet<ProductKey>()
-        while (more && asked < MAX_LIST_PAGES) {
-            val answer = source.salesPage(region, page)
-            asked++
-            page = answer.next ?: (page + 1)
-            answer.offers.forEach { found.getOrPut(it.product.key) { it } }
-            val keys = answer.offers.mapTo(HashSet()) { it.product.key }
-            // The same page again: the shop doesn't turn it. Known products alone say nothing, they can be in several departments.
-            repeated = answer.hasMore && keys.isNotEmpty() && keys == before
-            before = keys
-            more = answer.hasMore && !repeated // a page can be empty when all its offers are over
-        }
+        val list = source.readSalesList(region)
         // a store always has something on sale: more likely the list has moved, so the last known sales stay
-        check(found.isNotEmpty()) { "die Liste der Aktionen ist leer" }
-        return repository.storeSales(line, found.values.toList(), found.size, complete = !more && !repeated)
+        check(list.offers.isNotEmpty()) { "die Liste der Aktionen ist leer" }
+        repository.setOffersRead(line.chain, list.offers) // so that NormalPriceReader needn't ask for the same list again
+        return repository.storeSales(line, list.offers, list.offers.size, list.complete)
     }
 
     private suspend fun checkBrand(line: SaleLine, source: ChainSource, region: RegionContext): List<Offer> {
@@ -136,6 +120,31 @@ class SalesChecker(
         const val MAX_LIST_PAGES = 60
         val MIN_GAP = 10.minutes
     }
+}
+
+/** Everything a shop has on sale, or as much as it let Körb read ([complete] = all of it). */
+internal class SalesList(val offers: List<Offer>, val complete: Boolean)
+
+/** Reads the shop's list of everything on sale, page by page. */
+internal suspend fun ChainSource.readSalesList(region: RegionContext): SalesList {
+    val found = LinkedHashMap<ProductKey, Offer>()
+    var page = 0
+    var asked = 0
+    var more = true
+    var repeated = false
+    var before = emptySet<ProductKey>()
+    while (more && asked < SalesChecker.MAX_LIST_PAGES) {
+        val answer = salesPage(region, page)
+        asked++
+        page = answer.next ?: (page + 1)
+        answer.offers.forEach { found.getOrPut(it.product.key) { it } }
+        val keys = answer.offers.mapTo(HashSet()) { it.product.key }
+        // The same page again: the shop doesn't turn it. Known products alone say nothing, they can be in several departments.
+        repeated = answer.hasMore && keys.isNotEmpty() && keys == before
+        before = keys
+        more = answer.hasMore && !repeated // a page can be empty when all its offers are over
+    }
+    return SalesList(found.values.toList(), complete = !more && !repeated)
 }
 
 /** One notification for everything that went on sale since the check before. */

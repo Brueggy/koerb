@@ -6,6 +6,7 @@ import at.koerb.data.HistoryImportEntity
 import at.koerb.data.ImportedPriceEntity
 import at.koerb.data.KoerbDao
 import at.koerb.data.KoerbRepository
+import at.koerb.data.NormalPriceEntity
 import at.koerb.data.PriceObservationEntity
 import at.koerb.data.ProductEntity
 import at.koerb.data.SaleLineEntity
@@ -402,6 +403,11 @@ internal class FakeDao : KoerbDao {
         saleLines.values.filter { it.chain == chain }.forEach { saleLines[it.lineKey] = SaleLineEntity(it.lineKey, it.chain, it.name, it.followedAtEpochMs) }; changed()
     }
     override suspend fun deleteSaleOffersOf(chain: String) { saleOffers.values.removeAll { it.chain == chain }; changed() }
+    private val normalPrices = linkedMapOf<String, NormalPriceEntity>()
+    override suspend fun upsertNormalPrices(prices: List<NormalPriceEntity>) { prices.forEach { normalPrices[it.productKey] = it }; changed() }
+    override suspend fun normalPrices(chain: String) =
+        normalPrices.values.filter { it.chain == chain }.sortedWith(compareByDescending<NormalPriceEntity> { it.namedAtEpochMs }.thenBy { it.productKey })
+    override suspend fun deleteNormalPricesBefore(before: Long) { normalPrices.values.removeAll { it.namedAtEpochMs < before }; changed() }
     override suspend fun setting(name: String) = settings[name]
     override fun observeSetting(name: String) = watch { settings[name] }
     override suspend fun putSetting(setting: SettingEntity) { settings[setting.name] = setting.value; changed() }

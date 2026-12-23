@@ -242,7 +242,7 @@ private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, on
                 val best = chainResult.best
                 when {
                     chainResult.error != null -> Text(chainResult.error, style = MaterialTheme.typography.bodySmall)
-                    best == null -> Text("Kein passendes Produkt gefunden", style = MaterialTheme.typography.bodySmall)
+                    best == null -> Text(notFoundSentence(chainResult.chain), style = MaterialTheme.typography.bodySmall)
                     else -> OfferCard(
                         best.offer,
                         note = matchNote(best, chainResult === winner, sizeKnown = comparison.reference?.quantity != null),
@@ -290,7 +290,7 @@ internal fun OfferCard(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (!offer.available) Text("derzeit nicht verfügbar", style = MaterialTheme.typography.bodySmall)
+                availabilityNote(offer.product.key.chain, offer.scope, offer.available)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(offer.price.format(), style = MaterialTheme.typography.titleMedium)

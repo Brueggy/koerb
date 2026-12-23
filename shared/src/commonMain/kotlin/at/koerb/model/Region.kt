@@ -1,5 +1,7 @@
 package at.koerb.model
 
+import kotlinx.datetime.LocalDate
+
 enum class Bundesland(val code: String, val displayName: String) {
     WIEN("W", "Wien"),
     NIEDEROESTERREICH("NÖ", "Niederösterreich"),
@@ -65,6 +67,9 @@ enum class Chain(
             LIDL, PENNY -> "$displayName zeigt online fast nur Aktionen. Im Geschäft gibt es mehr."
             else -> null
         }
+
+    /** The website shows almost only the weekly offers: what it doesn't show just isn't on offer. */
+    val listsOnlyOffers: Boolean get() = this == LIDL || this == PENNY
 }
 
 /** Where a price applies. Persisted via [asString]/[parse]. */
@@ -73,19 +78,34 @@ sealed interface PriceScope {
 
     data class Store(val storeId: String) : PriceScope
 
+    /**
+     * Everywhere, and not on offer now: the normal price that the shop last named on [named], next to an offer
+     * ("statt € 1,69"). For shops that show nothing but offers, see [Chain.listsOnlyOffers].
+     */
+    data class NormalPrice(val named: LocalDate) : PriceScope
+
     fun asString(): String = when (this) {
         National -> "national"
         is Store -> "store:$storeId"
+        is NormalPrice -> "$NORMAL$named"
     }
 
     fun label(): String = when (this) {
-        National -> "österreichweit"
+        National, is NormalPrice -> "österreichweit"
         is Store -> "Filiale $storeId"
     }
 
+    /** Prices with the same area belong to one price history. */
+    val area: PriceScope get() = if (this is NormalPrice) National else this
+
     companion object {
-        fun parse(value: String): PriceScope =
-            if (value.startsWith("store:")) Store(value.removePrefix("store:")) else National
+        private const val NORMAL = "normal:"
+
+        fun parse(value: String): PriceScope = when {
+            value.startsWith("store:") -> Store(value.removePrefix("store:"))
+            value.startsWith(NORMAL) -> runCatching { NormalPrice(LocalDate.parse(value.removePrefix(NORMAL))) }.getOrDefault(National)
+            else -> National
+        }
     }
 }
 

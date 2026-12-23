@@ -49,7 +49,13 @@ sealed interface PriceEvent {
         /** Set by the refresher when the new price is the lowest for a whole week / month / year. */
         val newLow: Period? = null,
     ) : PriceEvent
-    data class Rose(override val item: WatchedItem, val old: Cents, val new: Cents) : PriceEvent
+    data class Rose(
+        override val item: WatchedItem,
+        val old: Cents,
+        val new: Cents,
+        /** Set by the refresher when an offer has ended and [new] is the normal price. */
+        val offerOver: Boolean = false,
+    ) : PriceEvent
     data class TargetReached(
         override val item: WatchedItem,
         /** Per item. */
