@@ -2,7 +2,6 @@ package at.koerb.refresh
 
 import at.koerb.alerts.PriceChangeDetector
 import at.koerb.alerts.PriceEvent
-import at.koerb.compare.OwnPrice
 import at.koerb.data.KoerbRepository
 import at.koerb.data.toSnapshot
 import at.koerb.model.Chain
@@ -39,7 +38,7 @@ class BasketRefresher(
     suspend fun refresh(): RefreshReport = mutex.withLock {
         val startedAt = clock.now()
         val region = repository.regionContext()
-        val entries = repository.basketSnapshot().filterNot { OwnPrice.isOwn(it.product.key) } // no shop knows those
+        val entries = repository.basketSnapshot()
         val events = mutableListOf<PriceEvent>()
         val failed = mutableMapOf<Chain, String>()
         val unsupported = mutableSetOf<Chain>()

@@ -158,24 +158,6 @@ interface KoerbDao {
     @Query("SELECT * FROM products WHERE productKey = :productKey")
     suspend fun product(productKey: String): ProductEntity?
 
-    /** Prices the user entered, see [at.koerb.compare.OwnPrice]. */
-    @Query("SELECT * FROM products WHERE chainProductId LIKE 'own-%' ORDER BY productKey")
-    suspend fun ownProducts(): List<ProductEntity>
-
-    @Query("DELETE FROM products WHERE productKey = :productKey")
-    suspend fun deleteProduct(productKey: String)
-
-    @Query("DELETE FROM price_observations WHERE productKey = :productKey")
-    suspend fun deleteObservations(productKey: String)
-
-    /** The product, its prices and its place in the basket. */
-    @Transaction
-    suspend fun forgetProduct(productKey: String) {
-        deleteBasketItem(productKey)
-        deleteObservations(productKey)
-        deleteProduct(productKey)
-    }
-
     @Query("SELECT * FROM price_observations WHERE productKey = :productKey ORDER BY id DESC LIMIT 1")
     suspend fun latestObservation(productKey: String): PriceObservationEntity?
 

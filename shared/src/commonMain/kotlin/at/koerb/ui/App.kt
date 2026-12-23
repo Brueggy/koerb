@@ -219,7 +219,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
                 onCompare = { model.compare(it) },
             )
             is SearchState.Comparison -> ComparisonView(s.comparison, inBasket, toggleBasket)
-            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onOwnPrice = model::setOwnPrice, onBack = model::back)
+            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = model::back)
         }
     }
 }
@@ -341,20 +341,6 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
             onDismiss = { alertFor = null },
         )
     }
-    var priceFor by rememberSaveable { mutableStateOf<String?>(null) }
-    rows.firstOrNull { it.productKey == priceFor }?.let { row ->
-        OwnPriceDialog(
-            chain = chainName(row.chain),
-            product = row.name,
-            current = row.priceCents?.let(::Cents),
-            onSave = { price ->
-                scope.launch { container.repository.changeOwnPrice(row.productKey, price) }
-                compareModel.close() // it was made with the old price
-                priceFor = null
-            },
-            onDismiss = { priceFor = null },
-        )
-    }
     val model = container.basketModel
     val chainCounts = remember(rows) { rows.groupingBy { it.chain }.eachCount() }
     // back to the whole basket when the chosen chain's last item is gone
@@ -424,7 +410,6 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
                     onToggle = { model.toggle(row.productKey) },
                     onCount = { delta -> scope.launch { container.repository.changeCount(row.productKey, delta) } },
                     onAlert = { alertFor = row.productKey },
-                    onOwnPrice = { priceFor = row.productKey },
                     onRemove = { onRemove(row.productKey, row.name) },
                 )
             }

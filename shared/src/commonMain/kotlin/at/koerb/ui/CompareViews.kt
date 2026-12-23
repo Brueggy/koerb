@@ -26,7 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -39,10 +38,8 @@ import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
 import at.koerb.compare.cheapestFirst
 import at.koerb.compare.verdict
-import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
-import at.koerb.model.PriceScope
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------- search results: a section per chain, or cheapest first
@@ -73,17 +70,12 @@ private fun ChainSearchResult.hits(): List<Offer> = offers.ifEmpty { similar }
 
 /** Every chain's section. A collapsed one keeps showing what's already in the basket, so a choice stays visible. */
 private fun sections(results: List<ChainSearchResult>, inBasket: Set<String>, collapsed: Set<Chain>, showAll: Set<Chain>): List<ResultRow> = buildList {
-    // said once, and only when there is a hit to open
-    var hint: String? = "Du kennst den Preis? Tippe bei einer anderen Kette auf „Preise vergleichen“ und trage ihn ein.".takeIf { results.any { it.offers.isNotEmpty() } }
     for (result in results) {
         val hits = result.hits()
         val chainCollapsed = result.chain in collapsed
         add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
         if (hits.isEmpty()) {
-            if (result.error == null) result.chain.rangeNote?.let { note ->
-                add(ResultRow.Note(result.chain, listOfNotNull(note, hint).joinToString(" ")))
-                hint = null
-            }
+            if (result.error == null) result.chain.rangeNote?.let { add(ResultRow.Note(result.chain, it)) }
             continue
         }
         if (chainCollapsed) {
@@ -224,23 +216,9 @@ internal fun ProductComparisonView(
     comparison: ProductComparison,
     inBasket: Set<String>,
     onToggleBasket: (Offer) -> Unit,
-    onOwnPrice: (Chain, Cents?) -> Unit,
     onBack: () -> Unit,
 ) {
     val reference = comparison.reference.product
-    var entering by rememberSaveable { mutableStateOf<String?>(null) } // a chain's name
-    comparison.chains.firstOrNull { it.chain.name == entering }?.let { chainPrice ->
-        val own = chainPrice.own?.offer
-        OwnPriceDialog(
-            chain = chainPrice.chain.displayName,
-            product = listOfNotNull((own?.product ?: reference).name, (own?.product ?: reference).quantity?.label()).joinToString(" · "),
-            current = own?.price,
-            onSave = { onOwnPrice(chainPrice.chain, it); entering = null },
-            onDelete = if (own == null) null else ({ onOwnPrice(chainPrice.chain, null); entering = null }),
-            onDismiss = { entering = null },
-            inBasket = own?.product?.key?.asString() in inBasket,
-        )
-    }
     LazyColumn(Modifier.fillMaxSize().padding(top = 4.dp)) {
         item(key = "back") { TextButton(onClick = onBack) { Text("‹ Zurück zu den Treffern") } }
         item(key = "reference") {
@@ -262,24 +240,19 @@ internal fun ProductComparisonView(
             Column(Modifier.padding(top = 10.dp)) {
                 Text(chainPrice.chain.displayName, style = MaterialTheme.typography.titleSmall)
                 val match = chainPrice.match
-                chainPrice.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (match != null) {
-                    OfferCard(
+                when {
+                    chainPrice.error != null -> Text(chainPrice.error, style = MaterialTheme.typography.bodySmall)
+                    match == null -> Text(
+                        listOfNotNull("Online nicht gefunden.", chainPrice.chain.rangeNote).joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> OfferCard(
                         match.offer,
                         note = comparisonNote(comparison, chainPrice),
                         inBasket = match.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                         onCompare = null,
                     )
-                } else if (chainPrice.error == null) {
-                    Text(
-                        listOfNotNull("Online nicht gefunden.", chainPrice.chain.rangeNote).joinToString(" "),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                // not next to a sure hit of the shop itself
-                if (chainPrice.own != null || match?.certain != true) {
-                    TextButton(onClick = { entering = chainPrice.chain.name }) { Text(if (chainPrice.own != null) "Eigenen Preis ändern" else "Preis eintragen") }
                 }
             }
         }
@@ -357,7 +330,6 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
             buildString {
                 append("${chain.found.size} von $items Produkten")
                 if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
-                if (chain.entered > 0) append(", ${chain.entered} mit eigenem Preis")
                 if (chain.dealTotal < chain.total) append(" · mit allen Mengenaktionen ${chain.dealTotal.format()}")
                 if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
             },
@@ -374,7 +346,6 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                             offer.product.quantity?.label(),
                             offer.multiBuy?.label(),
                             "unsicher".takeIf { !match.certain },
-                            offer.scope.label().takeIf { offer.scope is PriceScope.Own },
                             "andere Größe".takeIf { match.sameSize == false },
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,

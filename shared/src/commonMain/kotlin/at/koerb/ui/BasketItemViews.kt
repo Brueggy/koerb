@@ -40,7 +40,6 @@ import at.koerb.alerts.AlertInput
 import at.koerb.alerts.AlertMode
 import at.koerb.data.BasketRow
 import at.koerb.data.HistorySource
-import at.koerb.data.isOwnPrice
 import at.koerb.data.lineTotal
 import at.koerb.data.multiBuy
 import at.koerb.data.targetReached
@@ -62,7 +61,6 @@ internal fun BasketRowCard(
     onToggle: () -> Unit,
     onCount: (delta: Int) -> Unit,
     onAlert: () -> Unit,
-    onOwnPrice: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val small = MaterialTheme.typography.bodySmall
@@ -76,13 +74,14 @@ internal fun BasketRowCard(
                     val packSize = row.quantityAmount?.let { amount ->
                         row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)).label() }.getOrNull() }
                     }
-                    val scope = row.scope?.takeIf { open && !row.isOwnPrice }?.let { PriceScope.parse(it).label() }
+                    val scope = row.scope?.takeIf { open }?.let { PriceScope.parse(it).label() }
                     Text(listOfNotNull(chainName(row.chain), packSize, scope).joinToString(" · "), style = small)
                     row.promoText?.let { Text(it, style = small, color = colors.primary) }
                     if (row.available == false) Text("derzeit nicht verfügbar", style = small)
-                    val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
-                    if (row.isOwnPrice) Text("Eigener Preis vom $seen", style = small)
-                    if (outdated) Text("Preis vom $seen", style = small, color = colors.error)
+                    if (outdated) {
+                        val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
+                        Text("Preis vom $seen", style = small, color = colors.error)
+                    }
                 }
                 Column(Modifier.padding(start = 8.dp), horizontalAlignment = Alignment.End) {
                     Text(row.priceCents?.let { Cents(it).format() } ?: "–", style = MaterialTheme.typography.titleMedium)
@@ -96,8 +95,7 @@ internal fun BasketRowCard(
                 source?.let { HistorySourceNote(it) }
                 // wraps on narrow phones and with large text
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    // nobody would check an own price, so there is nothing to be alarmed about
-                    if (row.isOwnPrice) TextButton(onClick = onOwnPrice) { Text("Preis ändern") } else TextButton(onClick = onAlert) { Text(alertLabel(row) ?: "🔔 Preisalarm") }
+                    TextButton(onClick = onAlert) { Text(alertLabel(row) ?: "🔔 Preisalarm") }
                     ShopLink(row.webUrl)
                     TextButton(onClick = onRemove) { Text("Entfernen") }
                 }

@@ -225,12 +225,7 @@ object SameProduct {
     }
 }
 
-/** [shop]: what the chain's own answer has. [own]: the price the user entered for this chain. */
-data class ChainPrice(val chain: Chain, val shop: SameProductMatch?, val error: String?, val own: SameProductMatch? = null) {
-    /** The one that counts. */
-    val match: SameProductMatch? get() = OwnPrice.choose(shop, own)
-    val isOwn: Boolean get() = own != null && match === own
-}
+data class ChainPrice(val chain: Chain, val match: SameProductMatch?, val error: String?)
 
 /** One product's price in every chain, cheapest first (like a price comparison site). */
 data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>) {
@@ -246,13 +241,6 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
             val best = today.minOf { cost(it.match!!, byUnit) }
             return today.filter { cost(it.match!!, byUnit) == best }.mapTo(LinkedHashSet()) { it.chain }
         }
-
-    /** After the user entered a price for [chain] ([offer]), or deleted it (null). The shops' answers stay. */
-    fun withOwnPrice(chain: Chain, offer: Offer?): ProductComparison {
-        val own = offer?.let { SameProduct.find(reference.product, listOf(it)) }
-        val newReference = if (offer != null && offer.product.key == reference.product.key) offer else reference
-        return sorted(newReference, chains.map { if (it.chain == chain) it.copy(own = own) else it })
-    }
 
     /** Every chain that sells it today asks the same. */
     val samePriceEverywhere: Boolean get() = winners.size == chains.count { it.match?.offer?.available == true } && winners.isNotEmpty()
@@ -317,9 +305,6 @@ data class ChainBasket(
 
     private fun sum(cost: (SameProductMatch, Int) -> Cents) = Cents(found.entries.sumOf { (key, match) -> cost(match, count(key)).value })
 
-    /** Matches with a price the user entered. */
-    val entered: Int get() = found.values.count { OwnPrice.isOwn(it.offer.product.key) }
-
     /** Matches the user should check, because the names differ a little. */
     val uncertain: Int get() = found.values.count { !it.certain }
 }
@@ -379,13 +364,10 @@ class PriceCompareService(private val search: SearchService) {
             // a failed second try leaves the first answer: that chain simply has no match
             if (query != null) search.searchRaw(query, skip = hits.keys - chains.toSet() + own).filter { it.error == null }.forEach { hits[it.chain] = it }
         }
-        val entered = search.ownOffers().groupBy { it.product.key.chain }
-        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers }).map { (chain, match) ->
-            ChainPrice(chain, match, hits.getValue(chain).error, SameProduct.find(reference.product, entered[chain].orEmpty()))
-        }
-        val itself = SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true)
-        val here = if (OwnPrice.isOwn(reference.product.key)) ChainPrice(own, null, null, itself) else ChainPrice(own, itself, null)
-        return ProductComparison.sorted(reference, listOf(here) + chains)
+        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
+            .map { (chain, match) -> ChainPrice(chain, match, hits.getValue(chain).error) }
+        val ownPrice = ChainPrice(own, SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true), null)
+        return ProductComparison.sorted(reference, listOf(ownPrice) + chains)
     }
 
     /** [onProgress] gets (items done, items total). Requests to one chain still wait for each other (PoliteGate). */

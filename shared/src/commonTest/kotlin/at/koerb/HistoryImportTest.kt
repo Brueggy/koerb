@@ -334,9 +334,6 @@ internal class FakeDao : KoerbDao {
 
     override suspend fun upsertProduct(product: ProductEntity) { products[product.productKey] = product; changed() }
     override suspend fun product(productKey: String) = products[productKey]
-    override suspend fun ownProducts() = products.values.filter { it.chainProductId.startsWith("own-") }.sortedBy { it.productKey }
-    override suspend fun deleteProduct(productKey: String) { products.remove(productKey); changed() }
-    override suspend fun deleteObservations(productKey: String) { observations.removeAll { it.productKey == productKey }; changed() }
     override suspend fun latestObservation(productKey: String) = observations.lastOrNull { it.productKey == productKey }
     override suspend fun insertObservation(observation: PriceObservationEntity): Long {
         val id = observations.size + 1L
