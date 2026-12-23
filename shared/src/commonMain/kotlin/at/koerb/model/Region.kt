@@ -54,6 +54,17 @@ enum class Chain(
     ;
 
     fun isPresentIn(bundesland: Bundesland): Boolean = bundesland in presence
+
+    /**
+     * Why a product that the stores sell may be missing here; null where the shop lists its normal range online.
+     * HOFER and Lidl both sell Monster Ultra White (seen in the stores on 22.12.2026) and list it nowhere.
+     */
+    val rangeNote: String?
+        get() = when (this) {
+            HOFER -> "HOFER zeigt online nicht alles, was es im Geschäft gibt."
+            LIDL, PENNY -> "$displayName zeigt online fast nur Aktionen. Im Geschäft gibt es mehr."
+            else -> null
+        }
 }
 
 /** Where a price applies. Persisted via [asString]/[parse]. */

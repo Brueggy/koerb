@@ -82,6 +82,22 @@ class ScreenModelsTest {
         assertIs<SearchState.Results>(model.state)
     }
 
+    @Test fun everySearchDecidesAnewWhatIsClosed() = runTest {
+        val similar = ChainSearchResult(Chain.SPAR, emptyList(), similar = listOf(milk))
+        var answer = listOf(ChainSearchResult(Chain.BILLA, listOf(milk)), similar)
+        val model = model(search = { answer })
+        fun search() { model.query = "vollmilch"; model.submit(); runCurrent() }
+        search()
+        assertEquals(setOf(Chain.SPAR), model.collapsed)
+        model.toggleCollapsed(Chain.SPAR)
+        assertEquals(emptySet(), model.collapsed) // opened by hand
+        search()
+        assertEquals(setOf(Chain.SPAR), model.collapsed)
+        answer = listOf(similar)
+        search()
+        assertEquals(emptySet(), model.collapsed)
+    }
+
     @Test fun anotherBundeslandForgetsTheResults() = runTest {
         val model = model()
         model.query = "vollmilch"

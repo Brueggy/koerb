@@ -3,6 +3,7 @@ package at.koerb
 import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
 import at.koerb.compare.cheapestFirst
+import at.koerb.compare.closedAtFirst
 import at.koerb.history.PricePoint
 import at.koerb.history.PriceStatistics
 import at.koerb.model.BaseUnit
@@ -68,6 +69,16 @@ class Round3Test {
         )
         // one basis for everything: no title needed
         assertEquals(listOf(null to listOf("1,5 l", "0,5 l")), results.take(1).cheapestFirst(ResultOrder.UNIT_PRICE).groups.map { it.title to it.offers.map { o -> o.product.name } })
+    }
+
+    @Test fun similarProductsStayClosedNextToARealHit() {
+        assertEquals(setOf(Chain.PENNY), results.closedAtFirst()) // not HOFER, which has nothing to open
+        assertEquals(emptySet(), results.filter { it.offers.isEmpty() }.closedAtFirst()) // similar is the best there is
+        assertEquals(emptySet(), emptyList<ChainSearchResult>().closedAtFirst())
+    }
+
+    @Test fun shopsThatListOnlyAPartSaySo() {
+        assertEquals(setOf(Chain.HOFER, Chain.LIDL, Chain.PENNY), Chain.entries.filter { it.rangeNote != null }.toSet())
     }
 
     @Test fun theOrderStaysAndStartsAtTheTop() = runTest {

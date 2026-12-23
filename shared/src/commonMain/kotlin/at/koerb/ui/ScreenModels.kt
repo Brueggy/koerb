@@ -8,6 +8,7 @@ import at.koerb.ChainSearchResult
 import at.koerb.compare.BasketComparison
 import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
+import at.koerb.compare.closedAtFirst
 import at.koerb.data.BasketRow
 import at.koerb.model.Chain
 import at.koerb.model.Offer
@@ -64,11 +65,11 @@ internal class SearchModel(
 
     fun submit() {
         if (!canSearch) return
-        collapsed = emptySet()
         showAll = emptySet()
         run {
             SearchState.Results(searchAll(query.trim())).also {
                 lastResults = it
+                collapsed = it.results.closedAtFirst()
                 listState = LazyListState()
             }
         }

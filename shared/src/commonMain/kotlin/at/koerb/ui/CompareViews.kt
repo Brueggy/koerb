@@ -74,12 +74,14 @@ private fun sections(results: List<ChainSearchResult>, inBasket: Set<String>, co
         val hits = result.hits()
         val chainCollapsed = result.chain in collapsed
         add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
-        if (hits.isEmpty()) continue
+        if (hits.isEmpty()) {
+            if (result.error == null) result.chain.rangeNote?.let { add(ResultRow.Note(result.chain, it)) }
+            continue
+        }
         if (chainCollapsed) {
             hits.filter { it.product.key.asString() in inBasket }.forEach { add(ResultRow.Hit(it)) }
             continue
         }
-        if (result.offers.isEmpty()) add(ResultRow.Note(result.chain, "Kein genauer Treffer. Ähnlich:"))
         val visible = if (result.chain in showAll) hits else hits.take(FIRST_HITS) + hits.drop(FIRST_HITS).filter { it.product.key.asString() in inBasket }
         visible.forEach { add(ResultRow.Hit(it)) }
         if (visible.size < hits.size) add(ResultRow.More(result.chain, hits.size - visible.size))
@@ -131,7 +133,10 @@ internal fun SearchResults(
                         val index = rows.indexOfFirst { it is ResultRow.Header && it.result.chain == result.chain }
                         if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
                     },
-                    label = { Text("${result.chain.displayName} ${result.hits().size}") },
+                    label = {
+                        val exact = result.offers.size
+                        Text(if (exact > 0) "${result.chain.displayName} $exact" else "${result.chain.displayName}: ${result.similar.size} ähnliche")
+                    },
                 )
             }
         }
@@ -185,8 +190,8 @@ private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {
     val hits = result.hits().size
     val summary = when {
         result.error != null -> "– ${result.error}"
-        hits == 0 -> "· nichts gefunden"
-        result.offers.isEmpty() -> "· kein genauer Treffer, $hits ähnliche"
+        hits == 0 -> "· online nicht gefunden"
+        result.offers.isEmpty() -> "· online nicht gefunden, $hits ähnliche"
         else -> "· $hits Treffer"
     }
     val selected = if (row.selected > 0) " · ${row.selected} im Korb" else ""
@@ -237,7 +242,10 @@ internal fun ProductComparisonView(
                 val match = chainPrice.match
                 when {
                     chainPrice.error != null -> Text(chainPrice.error, style = MaterialTheme.typography.bodySmall)
-                    match == null -> Text("Nicht gefunden", style = MaterialTheme.typography.bodySmall)
+                    match == null -> Text(
+                        listOfNotNull("Online nicht gefunden.", chainPrice.chain.rangeNote).joinToString(" "),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     else -> OfferCard(
                         match.offer,
                         note = comparisonNote(comparison, chainPrice),

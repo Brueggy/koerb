@@ -37,6 +37,17 @@ fun List<ChainSearchResult>.cheapestFirst(order: ResultOrder, hidden: Set<Chain>
     )
 }
 
+/**
+ * Chains to show closed at first: they only have similar products while another chain has the one that was searched for.
+ * Three other Monster cans at SPAR look like wrong answers next to the right one at BILLA.
+ */
+fun List<ChainSearchResult>.closedAtFirst(): Set<Chain> =
+    if (none { it.offers.isNotEmpty() }) {
+        emptySet()
+    } else {
+        filter { it.offers.isEmpty() && it.similar.isNotEmpty() }.map { it.chain }.toSet()
+    }
+
 private fun byPrice(offers: List<Offer>): List<Offer> =
     offers.map { it to it.bestItemPrice.value }.sortedWith(compareBy({ !it.first.available }, { it.second })).map { it.first }
 

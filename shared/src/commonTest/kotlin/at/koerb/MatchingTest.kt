@@ -56,7 +56,7 @@ class MatchingTest {
 
     @Test fun monsterInThreeShops() {
         fun row(name: String) = listOf(match(billaMonster.of(name), sparMonster), match(billaMonster.of(name), mpreisMonster))
-        assertEquals(listOf(null, "Monster Energy Ultra 0,5 Liter"), row("Monster Energy Ultra White")) // SPAR doesn't sell it
+        assertEquals(listOf(null, "Monster Energy Ultra 0,5 Liter"), row("Monster Energy Ultra White")) // on spar.at (2020005440838), but not in its search's answer
         assertEquals(listOf("Monster Energy Energy Drink zero sugar", "Monster Energy Zero Sugar 0,5 Liter"), row("Monster Energy Green Zero"))
         assertEquals(listOf("Monster Energy Drink", "Monster Energy 0,5 Liter"), row("Monster Energy Green"))
         assertEquals(listOf("Monster Energy Ultra Paradise zero sugar", "Monster Ultra Paradise 0,5 Liter"), row("Monster Energy Ultra Paradise"))

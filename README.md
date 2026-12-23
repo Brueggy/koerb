@@ -8,7 +8,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 
 ## What it does
 
-- **Search** across the chains that have stores in your Bundesland. Only hits that contain every search word are shown (the shops' own searches add unrelated products); a chain without an exact hit shows its closest ones as "ähnlich". Each chain's section can be collapsed, and products already in the basket stay visible when it is. Or sort all hits together by price or by Grundpreis (per kg or l).
+- **Search** across the chains that have stores in your Bundesland. Only hits that contain every search word are shown (the shops' own searches add unrelated products); a chain without an exact hit offers its closest ones as "ähnlich", closed while another chain has the real one. Each chain's section can be collapsed, and products already in the basket stay visible when it is. Or sort all hits together by price or by Grundpreis (per kg or l).
 - **Price comparison:** tap a product to see the same brand and product in every chain, cheapest first, like a price comparison site. Without a barcode Körb compares names, also where shops write them differently ("Monster Energy Ultra White" and "Monster Energy Ultra", "Barilla Fusilli" and "Barilla Classic Fusilli N°98"); unsure matches are marked.
 - **Multi-buy deals** (1+1, 2+1, 2+2, "ab 2 Stk. je …", "2 um € 3") count as a price per item in every comparison, next to the single price.
 - **Cheapest shop for the basket:** compares the whole basket in every chain, in the quantities you want, and names the cheapest one that has everything. Multi-buy deals count as soon as your quantity reaches them; if buying more would be cheaper, Körb says so. Ties, unsure matches and incomplete baskets are said as such.
@@ -29,7 +29,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 |---|---|
 | BILLA | ✅ works (search and product data checked against live responses) |
 | SPAR | ✅ works again via the search API behind the SPAR app (checked against live responses) |
-| HOFER | ✅ works via the product search behind hofer.at; upcoming Aktionsartikel show as "ab …" |
+| HOFER | ✅ works via the product search behind hofer.at, which doesn't list everything the stores sell (Monster, for example); upcoming Aktionsartikel show as "ab …" |
 | PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers |
 | MPREIS | ✅ works, with barcodes; prices come from one reference store for now |
 | dm | ✅ works, with barcodes, so scanned drugstore items match exactly |

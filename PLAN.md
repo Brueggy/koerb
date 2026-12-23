@@ -48,7 +48,7 @@ Assumptions I made. Change them if they're wrong:
 
 **Live test, 15.12.2026, from this Mac:** one tiny request per chain, using the old Heisse Preise addresses. Billa and dm answer; Spar, Penny, MPreis and the old Lidl address don't; Hofer's website blocks it.
 
-**17.12.2026:** Spar's new search API and Billa's real search URL found (both now live fixtures). A test search for "Monster Energy Ultra White" finds the can at Billa (€ 1,69); Spar doesn't stock it (all 10 Monster products checked); Lidl finds nothing.
+**17.12.2026:** Spar's new search API and Billa's real search URL found (both now live fixtures). A test search for "Monster Energy Ultra White" finds the can at Billa (€ 1,69); Spar's search has 10 Monster products and not this one, and Lidl finds nothing. (That was read as "Spar doesn't stock it", which is wrong, see "Sold, but not found".)
 
 **17.12.2026, later:** Penny, Hofer, MPreis and dm connected, and Lidl moved to its real field names; every chain that still exists now searches. Each adapter has a test against a captured live response, and one live search per chain through the app's own HTTP client worked. Released as 0.2.0. A failed shop request now shows a short German reason instead of Ktor's message with the whole URL.
 
@@ -101,6 +101,14 @@ Assumptions I made. Change them if they're wrong:
 - A sure match with a barcode finds the same barcode elsewhere: Lidl's "BARILLA Sugo" is MPREIS's "Barilla Arrabbiata Sauce".
 - A shop that answered with nothing, or only with other products of the brand, is asked once more for just the brand (not for store brands). dm answered 429 once during many searches in a row; Körb then pauses it, as planned.
 - HOFER's search mixes in unrelated products, so it is asked for 60 hits instead of 30, still in one request.
+
+**Sold, but not found (23.12.2026, after 0.4.0):** the user bought Monster Ultra White at HOFER and says Lidl has it too; Körb showed three other cans at SPAR and "nichts gefunden" at HOFER and Lidl. A missing hit never proves that a shop doesn't sell something.
+- **SPAR has the can**: product 2020005440838, "Monster Energy Energy Drink Ultra White", with a page on spar.at (found by web search) and in the Heisse Preise archive (€ 1,69, last price change 01.01.2026). Neither "monster ultra white" nor "monster ultra" nor "monster energy" returned it on the phone. **Open:** look at the raw answer: either the search leaves it out, or `SparSource.parseHit` drops it, for example because market 8999 has no price for it.
+- **HOFER**: not in its product search ("monster energy": 7 hits, none of them Monster), nor among the 6520 HOFER products of the archive (2023 to 2025). Other ALDI countries show the range of a chosen store; whether HOFER's API can do that is unknown.
+- **Lidl**: lidl.at has a page for Monster, but only for offers (€ 0,84 on 06.10.2026, and € 0,89 instead of € 1,69 from 16.12. to 19.12.2026 according to marktguru).
+- Open Food Facts' price collection (Open Prices) has no Austrian price for the can.
+- Done: similar products stay closed while another shop has the real one (`closedAtFirst`), and HOFER, Lidl and PENNY say that they don't list everything online (`Chain.rangeNote`).
+- **Idea:** prices entered by the user, for what a shop doesn't publish.
 
 **Next release:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
