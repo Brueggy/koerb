@@ -13,6 +13,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - JDK 17. `ANDROID_HOME` points to the Homebrew command-line tools; AGP downloads missing SDK platforms itself.
 - compileSdk is 37.2 (`compileSdk { version = release(37) { minorApiLevel = 2 } }`), because Compose Material 3 1.5 requires it. targetSdk is 36 on purpose until the app has run on a phone.
 - If dependency downloads fail with DNS errors ("nodename nor servname"), a long-running Gradle daemon is holding a stale lookup: retry with `--no-daemon`.
+- If Kotlin's incremental compiler crashes ("FqNames can't be derived from DirtyData"), add `-Pkotlin.incremental=false`. Old test results stay behind after such a crash, so look at their date.
 - `HeissePreiseLiveArchiveTest` runs only with `KOERB_HP_ARCHIVE=/path/latest-canonical.tar.gz` (download it with `gh release download --repo falknerdominik/heisse-preise-data --pattern latest-canonical.tar.gz`, 17.7 MB). It checks the import against the real archive.
 - iOS targets are declared but need Xcode, which isn't installed yet (Phase 6). Don't run iOS tasks.
 

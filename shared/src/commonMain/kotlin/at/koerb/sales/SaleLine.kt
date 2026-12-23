@@ -73,6 +73,12 @@ data class SaleLine(val chain: Chain, val name: String, val wholeStore: Boolean 
             Chain.PENNY to listOf("Ich bin Österreich", "Echt B!o"),
             Chain.DM to listOf("dmBio", "Balea", "alverde"),
         ).mapValues { (chain, names) -> names.map { SaleLine(chain, it) } }
+
+        /** Sold only by [chain], as far as Körb knows: named after it or one of [suggestions]. */
+        fun isStoreBrand(chain: Chain, brand: String): Boolean {
+            val words = Words.all(brand)
+            return Words.all(chain.displayName).first() in words || suggestions[chain].orEmpty().any { it.words == words }
+        }
     }
 }
 

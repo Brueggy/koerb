@@ -343,7 +343,7 @@ class SalesCheckerTest {
 
     @Test fun aLongOrStuckListIsNotReadForever() = runTest {
         repository.followLine(penny)
-        val long = ListingShop(Chain.PENNY, List(40) { page -> onSale(page * 10..page * 10 + 9) })
+        val long = ListingShop(Chain.PENNY, List(SalesChecker.MAX_LIST_PAGES + 10) { page -> onSale(page * 10..page * 10 + 9) })
         checker(long).check()
         assertEquals(SalesChecker.MAX_LIST_PAGES, long.requests)
         assertFalse(followed().single().complete)
@@ -490,11 +490,11 @@ class SearchPageTest {
     }
 
     @Test fun sparCountsFromOne() = runTest {
-        val source = SparSource(http("""{"totalHits":100,"hits":[]}"""), gate)
+        val source = SparSource(http("""{"totalHits":45,"hits":[],"paging":{"currentPage":1,"hitsPerPage":32,"pageCount":2}}"""), gate)
         assertTrue(source.searchPage("s-budget", wien, 0).hasMore)
         assertEquals("1", parameter("page"))
         assertFalse(source.searchPage("s-budget", wien, 1).hasMore)
-        assertEquals("2" to "50", parameter("page") to parameter("hitsPerPage"))
+        assertEquals("2" to "32", parameter("page") to parameter("hitsPerPage"))
     }
 
     @Test fun hoferAndLidlCountProducts() = runTest {
@@ -551,13 +551,14 @@ class SearchPageTest {
     }
 
     @Test fun sparListsFoodAndDrinksOnOffer() = runTest {
-        val spar = SparSource(http("""{"totalHits":905,"hits":[]}"""), gate)
+        val spar = SparSource(http("""{"totalHits":950,"hits":[]}"""), gate)
         val food = spar.salesPage(wien, 0)
         assertEquals("/ecom/pw/v1/search/v1/navigation", requests.last().url.encodedPath)
         assertEquals(listOf("inAngebot:true", "pwCategoryIds:lebensmittel"), requests.last().url.parameters.getAll("filter"))
-        assertEquals(listOf("*", "1", "8999", "100"), listOf("query", "page", "marketId", "hitsPerPage").map(::parameter))
+        assertEquals(listOf("*", "1", "8999", "32"), listOf("query", "page", "marketId", "hitsPerPage").map(::parameter))
         assertEquals(1, food.next)
-        val drinks = spar.salesPage(wien, 9) // the last page of food
+        assertEquals(29, spar.salesPage(wien, 28).next)
+        val drinks = spar.salesPage(wien, 29) // the last page of food
         assertTrue(drinks.hasMore)
         spar.salesPage(wien, drinks.next!!)
         assertEquals(listOf("inAngebot:true", "pwCategoryIds:getraenke"), requests.last().url.parameters.getAll("filter"))

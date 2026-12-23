@@ -41,7 +41,7 @@ class HoferSource(
     override val chain = Chain.HOFER
 
     override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> =
-        parseSearchResponse(load(query, 0, pageSize(limit)), clock.todayIn(ZONE))
+        parseSearchResponse(load(query, 0, pageSize(maxOf(limit, SEARCH_SIZE))), clock.todayIn(ZONE))
 
     override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
         val size = PAGE_SIZES.last()
@@ -64,6 +64,12 @@ class HoferSource(
         const val SEARCH_URL = "https://asl.api.hofer.at/commerce/v3/product-search"
         private const val WEB_BASE = "https://www.hofer.at/produkt/"
         private val ZONE = TimeZone.of("Europe/Vienna")
+
+        /**
+         * Hofer's search adds products that share only a few letters (of 30 hits for "milch" 15 were milk, on 23.12.2026),
+         * so one request asks for as many as it can. The search screen drops the rest.
+         */
+        private const val SEARCH_SIZE = 60
 
         /** The only page sizes the API accepts. */
         val PAGE_SIZES = listOf(12, 16, 24, 30, 32, 48, 60)

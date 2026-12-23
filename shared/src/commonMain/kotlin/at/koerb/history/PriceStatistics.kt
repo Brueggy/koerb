@@ -49,6 +49,8 @@ data class PeriodStats(
         }
 }
 
+data class PriceHeadline(val text: String, val cheaper: Boolean)
+
 data class PriceStats(
     /** Current purchasable price; null if unavailable or never seen. */
     val current: Cents?,
@@ -62,6 +64,14 @@ data class PriceStats(
     /** Longest *fully covered* period in which today's price is a new low, e.g. "seit einem Jahr". */
     val newLow: Period?
         get() = periods.filter { it.fullPeriod && it.isNewLow }.maxByOrNull { it.period.ordinal }?.period
+
+    /** The most telling thing in one line: a new low, else the change over the shortest period that has one. */
+    val headline: PriceHeadline?
+        get() {
+            newLow?.let { return PriceHeadline("⬇ Tiefstpreis ${it.sinceText}", cheaper = true) }
+            val changed = periods.filter { it.change != null && it.change.value != 0L }.minByOrNull { it.period.ordinal } ?: return null
+            return PriceHeadline("${changed.change!!.formatChange()} ${changed.period.sinceText}", cheaper = changed.change.value < 0)
+        }
 
     companion object {
         val EMPTY = PriceStats(current = null, trackedSince = null, periods = emptyList())

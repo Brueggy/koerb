@@ -81,13 +81,13 @@ class CompareTest {
         assertEquals("monster ultra", terms.broader())
 
         val mpreis = listOf(
-            offer(Chain.MPREIS, "Monster Energy Ultra 0,5 Liter", "Monster", 500.0, 169),
+            offer(Chain.MPREIS, "Monster Ultra Violet 0,5 Liter", "Monster", 500.0, 169),
             offer(Chain.MPREIS, "Monster Ultra Paradise 0,5 Liter", "Monster", 500.0, 169),
             offer(Chain.MPREIS, "Toffifee White Chocolate", "Storck", null, 169),
         )
         val similar = terms.split(mpreis)
         assertTrue(similar.exact.isEmpty())
-        assertEquals(listOf("Monster Energy Ultra 0,5 Liter", "Monster Ultra Paradise 0,5 Liter"), names(similar.similar))
+        assertEquals(listOf("Monster Ultra Violet 0,5 Liter", "Monster Ultra Paradise 0,5 Liter"), names(similar.similar))
 
         assertNull(SearchTerms("monster white").broader()) // two words: no similar hits, no second request
         assertTrue(SearchTerms("monster white").split(mpreis).similar.isEmpty())
@@ -131,9 +131,9 @@ class CompareTest {
         assertEquals(false, otherSize.sameSize)
         assertEquals("Coca-Cola Zero 1,5 Liter", otherSize.offer.product.name)
 
-        // never another brand or a flavour as a sure match
+        // never another brand or a flavour
         assertNull(SameProduct.find(billa, listOf(offer(Chain.HOFER, "COCA-COLA Limonaden, Light", "COCA-COLA", 500.0, 165))))
-        assertFalse(SameProduct.find(billa, listOf(spar[3]))!!.certain)
+        assertNull(SameProduct.find(billa, listOf(spar[3])))
         assertEquals("Coca Cola Zero", SameProduct.searchQuery(billa))
     }
 
@@ -142,7 +142,7 @@ class CompareTest {
         val mpreis = offer(Chain.MPREIS, "Monster Energy Ultra 0,5 Liter", "Monster", 500.0, 169)
         val paradise = offer(Chain.SPAR, "Monster Energy Ultra Paradise zero sugar", "Monster Energy", 500.0, 169)
         val guess = assertNotNull(SameProduct.find(billa, listOf(mpreis)))
-        assertFalse(guess.certain) // MPreis calls the white can "Monster Energy Ultra": shown, but marked unsure
+        assertTrue(guess.certain) // MPreis calls the white can "Monster Energy Ultra", see KnownNames
         assertNull(SameProduct.find(billa, listOf(paradise)))
         assertEquals("Monster Ultra White", SameProduct.searchQuery(billa)) // "Energy" says nothing about which drink
     }

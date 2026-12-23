@@ -1,5 +1,6 @@
 package at.koerb.model
 
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /** Units after normalisation: weights in grams, volumes in millilitres, everything else in pieces. */
@@ -21,6 +22,12 @@ data class Quantity(val amount: Double, val unit: BaseUnit) {
     fun priceFor(other: Quantity, price: Cents): Cents? {
         if (unit != other.unit || amount <= 0.0 || other.amount <= 0.0) return null
         return Cents((price.value * other.amount / amount).roundToLong())
+    }
+
+    /** 8 cans of 250 ml are a pack of 250 ml. */
+    fun isPackOf(single: Quantity): Boolean {
+        val count = if (unit == single.unit && single.amount > 0.0) amount / single.amount else 0.0
+        return count > 1.5 && abs(count - count.roundToLong()) < 0.001
     }
 
     fun label(): String {
@@ -85,6 +92,8 @@ object QuantityParser {
         multipack.find(input)?.let { m ->
             val count = m.groupValues[1].toNumber() ?: return null
             val each = m.groupValues[2].toNumber() ?: return null
+            // "16x 100 Blatt" are 16 rolls or packs: nobody compares prices per sheet
+            if (m.groupValues[3].equals("blatt", ignoreCase = true)) return of(count, "stk")
             return of(count * each, m.groupValues[3])
         }
         single.find(input)?.let { m ->

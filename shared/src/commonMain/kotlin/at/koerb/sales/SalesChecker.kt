@@ -129,11 +129,11 @@ class SalesChecker(
     }
 
     companion object {
-        /** At most 400 to 480 products per brand and day. */
+        /** At most 256 (SPAR) to 480 products per brand and day. */
         const val MAX_PAGES = 8
 
-        /** For a whole store and day. BILLA needs the most, about 17: its sales come by department, 100 per page. */
-        const val MAX_LIST_PAGES = 25
+        /** For a whole store and day. SPAR needs the most, about 48: it sends only 32 products per page. */
+        const val MAX_LIST_PAGES = 60
         val MIN_GAP = 10.minutes
     }
 }

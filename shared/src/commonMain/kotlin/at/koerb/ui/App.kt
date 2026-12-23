@@ -20,6 +20,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +33,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -207,6 +212,8 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
                 onToggleCollapsed = model::toggleCollapsed,
                 showAll = model.showAll,
                 onShowAll = model::showAll,
+                order = model.order,
+                onSortBy = model::sortBy,
                 listState = model.listState,
                 onToggleBasket = toggleBasket,
                 onCompare = { model.compare(it) },
@@ -294,6 +301,7 @@ internal fun OfferCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                    offer.bestUnitPrice?.let { Text(it.format(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                 }
             }
         }
@@ -333,10 +341,10 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
             onDismiss = { alertFor = null },
         )
     }
-    var chosenChain by remember { mutableStateOf<String?>(null) }
+    val model = container.basketModel
     val chainCounts = remember(rows) { rows.groupingBy { it.chain }.eachCount() }
     // back to the whole basket when the chosen chain's last item is gone
-    val filter = chosenChain?.takeIf { it in chainCounts && chainCounts.size > 1 }
+    val filter = model.chain?.takeIf { it in chainCounts && chainCounts.size > 1 }
     val visibleRows = if (filter == null) rows else rows.filter { it.chain == filter }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -365,11 +373,11 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
             if (compareState is BasketCompareState.Running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
             if (chainCounts.size > 1) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = filter == null, onClick = { chosenChain = null }, label = { Text("Alle ${rows.size}") })
+                    FilterChip(selected = filter == null, onClick = { model.chain = null }, label = { Text("Alle ${rows.size}") })
                     chainCounts.forEach { (chain, count) ->
                         FilterChip(
                             selected = filter == chain,
-                            onClick = { chosenChain = if (filter == chain) null else chain },
+                            onClick = { model.chain = if (filter == chain) null else chain },
                             label = { Text("${chainName(chain)} $count") },
                         )
                     }
@@ -398,6 +406,8 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
                     stats = history.items[row.productKey],
                     source = history.sources[row.productKey],
                     outdated = problems?.reasonFor(row) != null,
+                    open = row.productKey in model.open,
+                    onToggle = { model.toggle(row.productKey) },
                     onCount = { delta -> scope.launch { container.repository.changeCount(row.productKey, delta) } },
                     onAlert = { alertFor = row.productKey },
                     onRemove = { onRemove(row.productKey, row.name) },
@@ -439,16 +449,7 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        item { Text("Bundesland", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
-        items(Bundesland.entries) { b ->
-            Row(
-                Modifier.fillMaxWidth().clickable { choose(b) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = bundesland == b, onClick = { choose(b) })
-                Text(b.displayName)
-            }
-        }
+        item { BundeslandPicker(bundesland, onChoose = ::choose) }
         item {
             val chains = Chain.entries.filter { it.isPresentIn(bundesland) }.joinToString { chain ->
                 chain.displayName + when (chain.status) {
@@ -477,6 +478,34 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
             }
         }
         item { HistoryImportSettings(container, platform) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BundeslandPicker(selected: Bundesland, onChoose: (Bundesland) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        OutlinedTextField(
+            value = selected.displayName,
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text("Bundesland") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
+            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.exposedDropdownSize()) {
+            Bundesland.entries.forEach { b ->
+                DropdownMenuItem(
+                    text = { Text((if (b == selected) "✓ " else "") + b.displayName) },
+                    onClick = {
+                        open = false
+                        onChoose(b)
+                    },
+                )
+            }
+        }
     }
 }
 

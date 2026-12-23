@@ -225,10 +225,19 @@ class SourceParsingTest {
         assertEquals("https://www.lidl.at/p/milbona-vollmilch/p100123", new.product.webUrl)
     }
 
-    @Test fun lidlBasePriceTexts() {
-        assertEquals(Quantity(500.0, BaseUnit.GRAM), LidlSource.parseBasePriceText("500 g (1 kg = 3,98)"))
-        assertEquals(Quantity(1000.0, BaseUnit.GRAM), LidlSource.parseBasePriceText("per kg"))
-        assertEquals(Quantity(1000.0, BaseUnit.GRAM), LidlSource.parseBasePriceText("1 kg = 3,98"))
+    /** Packaging texts as Lidl sent them on 23.12.2026, and one of the old API. */
+    @Test fun lidlSizes() {
+        fun size(amount: Double, unit: BaseUnit, vararg texts: String) =
+            texts.forEach { assertEquals(Quantity(amount, unit), LidlSource.parseSize(it), it) }
+        size(250.0, BaseUnit.GRAM, "Je 250 g", "250 g (1 kg = 9,16)")
+        size(1000.0, BaseUnit.GRAM, "Je 1 kg", "Je kg", "per kg")
+        size(500.0, BaseUnit.GRAM, "Z.B.: 500 g")
+        size(850.0, BaseUnit.MILLILITER, "Ab 2 Stk. je 850 ml (Einzeln = 2.29)")
+        size(10_000.0, BaseUnit.MILLILITER, "Je 20x 0,5 l (Einzeln = 1.34)")
+        size(1.0, BaseUnit.PIECE, "Je Stück")
+        size(16.0, BaseUnit.PIECE, "16x 100 Blatt")
+        // a price per kilo isn't a size, and two sizes are none
+        listOf("1 kg = 9.16", "Ca. 1 kg = 14.99", "Je 190/200 g", "Je", "Je Strauß").forEach { assertNull(LidlSource.parseSize(it), it) }
     }
 }
 

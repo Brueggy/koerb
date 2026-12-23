@@ -3,6 +3,7 @@ package at.koerb.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,12 +35,14 @@ import at.koerb.compare.BasketComparison
 import at.koerb.compare.ChainBasket
 import at.koerb.compare.ChainPrice
 import at.koerb.compare.ProductComparison
+import at.koerb.compare.ResultOrder
+import at.koerb.compare.cheapestFirst
 import at.koerb.compare.verdict
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import kotlinx.coroutines.launch
 
-// ---------------------------------------------------------------- search results, one collapsible section per chain
+// ---------------------------------------------------------------- search results: a section per chain, or cheapest first
 
 private const val FIRST_HITS = 5
 
@@ -56,14 +61,43 @@ private sealed interface ResultRow {
     data class More(val chain: Chain, val hidden: Int) : ResultRow {
         override val key get() = "m-${chain.name}"
     }
+    data class Title(val text: String) : ResultRow {
+        override val key get() = "t-$text"
+    }
 }
 
 private fun ChainSearchResult.hits(): List<Offer> = offers.ifEmpty { similar }
 
-/**
- * Chips to jump to a chain, then the chains' hits. A collapsed chain keeps showing what's already in the basket,
- * so a choice stays visible while you look at the next chain.
- */
+/** Every chain's section. A collapsed one keeps showing what's already in the basket, so a choice stays visible. */
+private fun sections(results: List<ChainSearchResult>, inBasket: Set<String>, collapsed: Set<Chain>, showAll: Set<Chain>): List<ResultRow> = buildList {
+    for (result in results) {
+        val hits = result.hits()
+        val chainCollapsed = result.chain in collapsed
+        add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
+        if (hits.isEmpty()) continue
+        if (chainCollapsed) {
+            hits.filter { it.product.key.asString() in inBasket }.forEach { add(ResultRow.Hit(it)) }
+            continue
+        }
+        if (result.offers.isEmpty()) add(ResultRow.Note(result.chain, "Kein genauer Treffer. Ähnlich:"))
+        val visible = if (result.chain in showAll) hits else hits.take(FIRST_HITS) + hits.drop(FIRST_HITS).filter { it.product.key.asString() in inBasket }
+        visible.forEach { add(ResultRow.Hit(it)) }
+        if (visible.size < hits.size) add(ResultRow.More(result.chain, hits.size - visible.size))
+    }
+}
+
+/** One list for all chains. Those that didn't answer are named first: the cheapest price may be theirs. */
+private fun cheapest(results: List<ChainSearchResult>, order: ResultOrder, hidden: Set<Chain>): List<ResultRow> = buildList {
+    val ordered = results.cheapestFirst(order, hidden)
+    ordered.failed.forEach { (chain, reason) -> add(ResultRow.Note(chain, "Ohne ${chain.displayName}: $reason")) }
+    ordered.groups.forEach { group ->
+        group.title?.let { add(ResultRow.Title(it)) }
+        group.offers.forEach { add(ResultRow.Hit(it)) }
+    }
+    if (ordered.groups.isEmpty()) add(ResultRow.Title(if (hidden.isEmpty()) "Nichts gefunden" else "Nichts gefunden oder alles ausgeblendet"))
+}
+
+/** Sorting, a chip for each chain (to jump to its section, or to leave it out of the sorted list), then the hits. */
 @Composable
 internal fun SearchResults(
     results: List<ChainSearchResult>,
@@ -72,35 +106,28 @@ internal fun SearchResults(
     onToggleCollapsed: (Chain) -> Unit,
     showAll: Set<Chain>,
     onShowAll: (Chain) -> Unit,
+    order: ResultOrder,
+    onSortBy: (ResultOrder) -> Unit,
     listState: LazyListState,
     onToggleBasket: (Offer) -> Unit,
     onCompare: (Offer) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val rows = buildList {
-        for (result in results) {
-            val hits = result.hits()
-            val chainCollapsed = result.chain in collapsed
-            add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
-            if (hits.isEmpty()) continue
-            if (chainCollapsed) {
-                hits.filter { it.product.key.asString() in inBasket }.forEach { add(ResultRow.Hit(it)) }
-                continue
-            }
-            if (result.offers.isEmpty()) add(ResultRow.Note(result.chain, "Kein genauer Treffer. Ähnlich:"))
-            val visible = if (result.chain in showAll) hits else hits.take(FIRST_HITS) + hits.drop(FIRST_HITS).filter { it.product.key.asString() in inBasket }
-            visible.forEach { add(ResultRow.Hit(it)) }
-            if (visible.size < hits.size) add(ResultRow.More(result.chain, hits.size - visible.size))
-        }
+    val byChain = order == ResultOrder.MATCH
+    val rows = remember(results, inBasket, collapsed, showAll, order) {
+        if (byChain) sections(results, inBasket, collapsed, showAll) else cheapest(results, order, hidden = collapsed)
     }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            results.filter { it.hits().isNotEmpty() }.forEach { result ->
+            val withHits = results.filter { it.hits().isNotEmpty() }
+            if (withHits.isNotEmpty()) OrderChip(order, onSortBy)
+            withHits.forEach { result ->
                 FilterChip(
                     selected = result.chain !in collapsed,
                     onClick = {
-                        if (result.chain in collapsed) onToggleCollapsed(result.chain)
+                        if (!byChain || result.chain in collapsed) onToggleCollapsed(result.chain)
+                        if (!byChain) return@FilterChip
                         val index = rows.indexOfFirst { it is ResultRow.Header && it.result.chain == result.chain }
                         if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
                     },
@@ -120,8 +147,33 @@ internal fun SearchResults(
                         onCompare = onCompare,
                     )
                     is ResultRow.Note -> Text(row.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
+                    is ResultRow.Title -> Text(row.text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
                     is ResultRow.More -> TextButton(onClick = { onShowAll(row.chain) }) { Text("${row.hidden} weitere anzeigen") }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderChip(order: ResultOrder, onSortBy: (ResultOrder) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        val label = when (order) {
+            ResultOrder.MATCH -> "Sortieren"
+            ResultOrder.PRICE -> "Preis"
+            ResultOrder.UNIT_PRICE -> "Grundpreis"
+        }
+        FilterChip(selected = order != ResultOrder.MATCH, onClick = { open = true }, label = { Text("⇅ $label") })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ResultOrder.entries.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text((if (choice == order) "✓ " else "") + choice.label) },
+                    onClick = {
+                        open = false
+                        onSortBy(choice)
+                    },
+                )
             }
         }
     }

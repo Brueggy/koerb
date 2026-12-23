@@ -120,10 +120,11 @@ class SearchTerms(query: String) {
 
     private fun score(offer: Offer, index: Int): Scored {
         val words = Words.meaningful(searchText(offer.product))
+        val implied = KnownNames.implied(offer.product)
         val allWords = Words.all(searchText(offer.product) + " " + offer.product.quantity?.label().orEmpty())
         return Scored(
             offer = offer,
-            matched = required.count { Words.matchesAny(it, words) },
+            matched = required.count { Words.matchesAny(it, words) || it in implied },
             optional = optional.count { o -> allWords.any { it == o } },
             // packaging words don't make a hit less exact ("0,33l Dose" vs "6x0,33l")
             extra = words.count { w -> w !in Words.generic && required.none { Words.matches(it, w) } },

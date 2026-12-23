@@ -201,8 +201,10 @@ class MpreisSource(
             val title = doc.string("name")?.trim() ?: doc.string("description")?.trim() ?: return null
             val brand = doc.string("mixins", "markantAttributes", "data", "description", "brandName")?.trim()
             val name = if (brand == null || title.contains(brand, ignoreCase = true)) title else "$brand $title"
-            val quantity = doc.string("mixins", "productCustomAttributes", "packagingUnit")?.let(QuantityParser::parse)
-                ?: QuantityParser.parse(title)
+            val packaging = doc.string("mixins", "productCustomAttributes", "packagingUnit")?.let(QuantityParser::parse)
+            // "Red Bull Energy Drink 8x 0,25 Liter" has the size of a single can as its packaging unit
+            val titled = QuantityParser.parse(title)
+            val quantity = if (packaging == null || (titled != null && titled.isPackOf(packaging))) titled else packaging
             val gtin = (doc.string("mixins", "markantAttributes", "data", "gtin")
                 ?: doc.at("mixins", "mpreisAttributes", "gtins").arr()?.firstOrNull()?.obj()?.string("gtin"))
                 ?.let(::gtin13)

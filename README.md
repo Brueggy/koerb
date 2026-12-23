@@ -8,8 +8,8 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 
 ## What it does
 
-- **Search** across the chains that have stores in your Bundesland. Only hits that contain every search word are shown (the shops' own searches add unrelated products); a chain without an exact hit shows its closest ones as "ähnlich". Each chain's section can be collapsed, and products already in the basket stay visible when it is.
-- **Price comparison:** tap a product to see the same brand and product in every chain, cheapest first, like a price comparison site. Without a barcode Körb compares names, so unsure matches are marked.
+- **Search** across the chains that have stores in your Bundesland. Only hits that contain every search word are shown (the shops' own searches add unrelated products); a chain without an exact hit shows its closest ones as "ähnlich". Each chain's section can be collapsed, and products already in the basket stay visible when it is. Or sort all hits together by price or by Grundpreis (per kg or l).
+- **Price comparison:** tap a product to see the same brand and product in every chain, cheapest first, like a price comparison site. Without a barcode Körb compares names, also where shops write them differently ("Monster Energy Ultra White" and "Monster Energy Ultra", "Barilla Fusilli" and "Barilla Classic Fusilli N°98"); unsure matches are marked.
 - **Multi-buy deals** (1+1, 2+1, 2+2, "ab 2 Stk. je …", "2 um € 3") count as a price per item in every comparison, next to the single price.
 - **Cheapest shop for the basket:** compares the whole basket in every chain, in the quantities you want, and names the cheapest one that has everything. Multi-buy deals count as soon as your quantity reaches them; if buying more would be cheaper, Körb says so. Ties, unsure matches and incomplete baskets are said as such.
 - **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
@@ -23,7 +23,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Older history:** prices from before an item was added come from the public [Heisse Preise](https://heisse-preise.io) archive. It is downloaded on the phone, only on Wi-Fi and at most once a day, and only the basket's history is kept. It goes back to 2017 for Billa and Spar, plus older data for dm, Hofer and MPreis. Lidl and Penny have no archive, so their history starts when the item goes into the basket.
 - **Bundesland filter:** chains without stores in your Bundesland are hidden; Billa can use a specific store's prices.
 
-## Shop connections (as of 17 Dec 2026)
+## Shop connections (as of 23 Dec 2026)
 
 | Chain | State |
 |---|---|
@@ -53,7 +53,7 @@ Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime,
 ## Notes
 
 - Private, non-commercial project. Not affiliated with any of the supermarket chains; their names are used only to say whose prices are shown.
-- The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket. Answers to a search are reused for 10 minutes, and a shop that refuses a request is left alone for at least 5 minutes. Followed brands and stores are gone through once a day, never beyond 8 result pages per search or 25 pages of a store's sales, and at most 5 brands per chain can be followed. Pictures are loaded only for products on screen, at most two at a time per server, and then kept on the phone.
+- The app identifies itself honestly, waits at least one second between requests to the same shop, and only fetches what you search for or keep in your basket. Answers to a search are reused for 10 minutes, and a shop that refuses a request is left alone for at least 5 minutes. Followed brands and stores are gone through once a day, never beyond 8 result pages per search or 60 pages of a store's sales, and at most 5 brands per chain can be followed. Pictures are loaded only for products on screen, at most two at a time per server, and then kept on the phone.
 - The endpoint research builds on the open-source project [Heisse Preise](https://github.com/badlogic/heissepreise).
 
 ## License

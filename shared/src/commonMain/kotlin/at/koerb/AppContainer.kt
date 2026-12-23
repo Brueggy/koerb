@@ -27,6 +27,7 @@ import at.koerb.sources.createHttpClient
 import at.koerb.sources.createImageClient
 import at.koerb.sources.shopErrorText
 import at.koerb.ui.BasketCompareModel
+import at.koerb.ui.BasketModel
 import at.koerb.ui.SalesModel
 import at.koerb.ui.SearchModel
 import io.ktor.client.HttpClient
@@ -73,6 +74,7 @@ class AppContainer(
     /** For work the user started on a screen: goes on when the screen goes away. */
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, scanCompare::compare) }
+    internal val basketModel = BasketModel()
     internal val basketCompareModel by lazy {
         BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }, compare::compareBasket)
     }
@@ -122,17 +124,19 @@ class SearchService(
 ) {
     /**
      * For the search screen: only hits that contain every search word, closest first. When a chain has none,
-     * hits with most of the words are offered as similar; if its answer has none of those either and the search
+     * hits with most of the words are offered as similar; if it answers with nothing at all and the search
      * has 3+ words, the chain is asked once more without the last word (Spar finds nothing for
-     * "monster ultra white" but has other Monster Ultra flavours).
+     * "monster ultra white" but has other Monster Ultra flavours). Hofer, dm and Penny send partial hits by themselves,
+     * so asking them again would only be one more request.
      */
     suspend fun search(query: String): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
         val terms = SearchTerms(query)
         return eachChain { source, region ->
-            var split = terms.split(source.search(query, region).distinctBy { it.product.key })
+            val hits = source.search(query, region)
+            var split = terms.split(hits.distinctBy { it.product.key })
             val broader = terms.broader()
-            if (split.exact.isEmpty() && split.similar.isEmpty() && broader != null) {
+            if (hits.isEmpty() && broader != null) {
                 split = terms.split(source.search(broader, region).distinctBy { it.product.key })
             }
             ChainSearchResult(source.chain, split.exact, similar = split.similar)

@@ -29,13 +29,17 @@ import kotlin.time.Instant
  *    (the old full-catalogue endpoint /p/api/gridboxes/AT/de/ stopped working on 27.03.2025).
  *  - `{"numFound","items":[{"gridbox":{"data":{…},"meta":{"ean"}}}]}`, or `{"resultType":"empty"}` without hits.
  *  - data: productId, fullTitle (brand included), keyfacts.title, brand.name, price.price, price.oldPrice,
- *    price.packaging.text ("Je 1 l"), canonicalUrl, storeStartDate / storeEndDate (epoch seconds),
+ *    price.packaging.text (the size: "Je 1 l", "Je 24x 0,5 l", "Z.B.: 500 g"), price.basePrice.text (the price per
+ *    kg or l: "1 kg = 9.16"), canonicalUrl, storeStartDate / storeEndDate (epoch seconds),
  *    stockAvailability.badgeInfo.badges[].text ("in der Filiale von 21.12. - 22.12.").
  *  - meta.ean is the GTIN.
  *  - The answer has Lidl's own type, application/mindshift.search+json;version=2. A request that accepts only
  *    application/json gets HTTP 401 with an empty body (found 22.12.2026), so this adapter accepts any type.
+ *  - "Ab 4 Stk. je 250 ml (Einzeln = 1.59)" and "Bei 6 Stk. je …" (packaging, 23.12.2026): price.price only counts from
+ *    4 items on, one costs 1.59. In "Je 20x 0,5 l (Einzeln = 1.34)" the price is the crate's and 1.34 a bottle's.
+ *  - keyfacts.supplementalDescription is a note in HTML ("<p>REGIONAL ERH&Auml;LTLICH</p>"), or the brand in the old API.
  *  - Everything on sale: the same call without `q`, with category.id=[FOOD_CATEGORY] ("Essen & Trinken", the value
- *    in the capture's category facet; maxfetchsize is 1000). Körb hasn't sent this one yet; two public projects do.
+ *    in the capture's category facet; maxfetchsize is 1000). Tried on the phone on 23.12.2026: 92 offers.
  *  - Lidl's website lists only its weekly offers, not the regular range: "milch" finds 2 items, both an offer
  *    that starts in a few days. Such items count as not available until their start date.
  */
@@ -97,14 +101,19 @@ class LidlSource(
             val item = element.obj() ?: return null
             val id = item.firstString("productId", "erpNumber", "itemId") ?: return null
             val title = item.firstString("fullTitle", "title") ?: item.string("keyfacts", "title") ?: return null
-            val supplemental = item.string("keyfacts", "supplementalDescription")
+            val note = item.string("keyfacts", "supplementalDescription")
+            val supplemental = note?.takeUnless { '<' in it }
+            val regional = "nur regional erhältlich".takeIf { note?.contains("regional", ignoreCase = true) == true }
             val brand = item.string("brand", "name") ?: supplemental
             val prefix = supplemental ?: brand
             val name = if (prefix == null || title.contains(prefix, ignoreCase = true)) title else "$prefix $title"
 
-            val price = item.double("price", "price")?.let(Cents::ofEuros) ?: return null
-            if (price.value <= 0) return null
-            val old = item.double("price", "oldPrice")?.let(Cents::ofEuros)
+            val shown = item.double("price", "price")?.let(Cents::ofEuros) ?: return null
+            if (shown.value <= 0) return null
+            val packaging = item.string("price", "packaging", "text")
+            val deal = packaging?.let { quantityDeal(it, shown) }
+            val price = deal?.single ?: shown
+            val old = item.double("price", "oldPrice")?.let(Cents::ofEuros)?.takeIf { deal == null }
             val discount = item.string("price", "discount", "discountText")
                 ?: item.string("price", "discount", "percentageDiscount")?.let { "-$it %" }
             val badge = item.at("stockAvailability", "badgeInfo", "badges").arr()?.firstOrNull()?.obj()?.string("text")
@@ -116,13 +125,13 @@ class LidlSource(
             val image = item.string("image") ?: item.string("image_V1", "image") ?: item["imageList"].arr()?.firstOrNull()?.let {
                 (it as? JsonPrimitive)?.content ?: it.obj()?.string("image")
             }
-            val sizeText = item.string("price", "basePrice", "text") ?: item.string("price", "packaging", "text")
+            val offerText = deal?.text ?: discount
             return Offer(
                 product = Product(
                     key = ProductKey(Chain.LIDL, id),
                     name = name,
                     brand = brand,
-                    quantity = sizeText?.let(::parseBasePriceText),
+                    quantity = packaging?.let(::parseSize) ?: item.string("price", "basePrice", "text")?.let(::parseSize),
                     gtin = meta?.string("ean"),
                     imageUrl = image,
                     webUrl = item.string("canonicalUrl")?.let { if (it.startsWith("http")) it else WEB_BASE + it },
@@ -130,16 +139,39 @@ class LidlSource(
                 scope = PriceScope.National,
                 price = price,
                 regularPrice = old?.takeIf { it > price },
-                promoText = if (upcoming) badge ?: discount else discount ?: badge,
+                promoText = when {
+                    upcoming && deal != null -> listOfNotNull(deal.text, badge, regional)
+                    upcoming -> listOfNotNull(badge ?: offerText, regional)
+                    else -> listOfNotNull(offerText ?: badge, regional)
+                }.joinToString(" · ").ifEmpty { null },
                 available = !upcoming,
             )
         }
 
-        /** "500 g (1 kg = 3,98)", "je 0,5 l", "Je 1 l", "per kg", "1 kg = 3,98" -> package size. */
-        internal fun parseBasePriceText(text: String): Quantity? {
-            val head = text.substringBefore("(").substringBefore("=").trim().lowercase()
-            if (head == "per kg" || head == "je kg") return QuantityParser.of(1.0, "kg")
-            return QuantityParser.parse(head)
+        /** What one item costs and the deal in words that MultiBuy reads. */
+        private class QuantityDeal(val single: Cents, val text: String)
+
+        private val dealText = Regex("""(ab|bei)\s+(\d+)\s*stk\.?\s*je\b.*\(\s*einzeln\s*=\s*([\d.,]+)\s*\)""", RegexOption.IGNORE_CASE)
+
+        /** "Ab 4 Stk. je 250 ml (Einzeln = 1.59)", where [each] is the price per item from 4 on. */
+        private fun quantityDeal(packaging: String, each: Cents): QuantityDeal? {
+            val (word, number, singleText) = dealText.find(packaging)?.destructured ?: return null
+            val count = number.toIntOrNull()?.takeIf { it >= 2 } ?: return null
+            val single = Cents.parseEuros(singleText)?.takeIf { it > each } ?: return null
+            // "Bei 6 Stk.": only full sets
+            val fullSets = word.equals("bei", ignoreCase = true)
+            return QuantityDeal(single, if (fullSets) "$count um ${Cents(each.value * count).format()}" else "ab $count Stk je ${each.format()}")
+        }
+
+        private val severalSizes = Regex("""\d\s*/\s*\d""")
+
+        /**
+         * "Je 1 l", "Je 24x 0,5 l (Einzeln = 1.34)", "Ab 2 Stk. je 275 g (…)", "Z.B.: 500 g", "Je kg", "500 g (1 kg = 3,98)" ->
+         * package size. None for "1 kg = 9.16" (that's the price per kg) and for "Je 190/200 g" (depends on the kind).
+         */
+        internal fun parseSize(text: String): Quantity? {
+            val head = text.substringBefore("(").trim()
+            return if ('=' in head || severalSizes.containsMatchIn(head)) null else QuantityParser.parse(head)
         }
     }
 }

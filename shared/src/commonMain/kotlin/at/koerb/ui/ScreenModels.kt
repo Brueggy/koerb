@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import at.koerb.ChainSearchResult
 import at.koerb.compare.BasketComparison
 import at.koerb.compare.ProductComparison
+import at.koerb.compare.ResultOrder
 import at.koerb.data.BasketRow
 import at.koerb.model.Chain
 import at.koerb.model.Offer
@@ -42,6 +43,10 @@ internal class SearchModel(
     var collapsed by mutableStateOf(emptySet<Chain>())
         private set
     var showAll by mutableStateOf(emptySet<Chain>())
+        private set
+
+    /** Stays for the next searches. */
+    var order by mutableStateOf(ResultOrder.MATCH)
         private set
 
     // A new search gets a new list state and so starts at the top. Don't call scrollToItem while loading: it waits
@@ -93,6 +98,12 @@ internal class SearchModel(
         showAll = showAll + chain
     }
 
+    fun sortBy(order: ResultOrder) {
+        if (order == this.order) return
+        this.order = order
+        listState = LazyListState() // from the top: the cheapest
+    }
+
     private fun run(block: suspend () -> SearchState) {
         job?.cancel()
         state = SearchState.Loading
@@ -105,6 +116,17 @@ internal class SearchModel(
                 SearchState.Failed(e.message ?: "Fehler")
             }
         }
+    }
+}
+
+/** The basket tab: the only chain to show, and the products whose card is open. */
+internal class BasketModel {
+    var chain by mutableStateOf<String?>(null)
+    var open by mutableStateOf(emptySet<String>())
+        private set
+
+    fun toggle(productKey: String) {
+        open = if (productKey in open) open - productKey else open + productKey
     }
 }
 

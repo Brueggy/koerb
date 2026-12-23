@@ -107,6 +107,20 @@ class ChainSourcesTest {
         assertEquals(0, on("2026-12-24", skipOver = true).size)
     }
 
+    /** Kinds of offers without a struck-through price in "Alle Angebote", as the phone got them on 23.12.2026 (shortened). */
+    @Test fun pennyOffersWithoutReduction() {
+        fun item(name: String, price: String) = """{"sku":"78-$name","name":"$name","amount":"250","volumeLabelShort":"g","inPromotion":false,"price":{$price,"lowestPrice":0,"validityEnd":"2026-12-30","validityStart":"2026-12-03"}}"""
+        val body = """{"results":[${item("Gouda", """"regular":{"promotionQuantity":2.0,"promotionType":"FROM","tags":["SO"],"value":199}""")},
+            ${item("Olivenöl", """"loyalty":{"tags":["SO"],"value":499},"regular":{"promotionQuantity":1.0,"promotionType":"FROM","tags":["pt-aktion"],"value":599},"standard":{"value":599}""")},
+            ${item("Schulter", """"regular":{"tags":["IO"],"value":549}""")}]}"""
+        fun texts(offerList: Boolean) = PennySource.parseProductsResponse(body, LocalDate.parse("2026-12-23"), offerList).map { it.promoText }
+        assertEquals(listOf<String?>("ab 2 Stk je € 1,99 bis 30.12.", "mit Kundenkarte € 4,99 bis 30.12.", "bis 30.12."), texts(offerList = true))
+        assertNull(texts(offerList = false).last()) // in a search, a date alone doesn't make it an offer
+        val gouda = PennySource.parseProductsResponse(body).first()
+        assertEquals(Cents(199), gouda.price)
+        assertNull(gouda.multiBuy) // what a single one costs isn't known
+    }
+
     @Test fun pennySearchRequest() = runTest {
         val recorder = Recorder { pennyLive }
         val offers = PennySource(recorder.client).search("käse", region, 30)
@@ -211,7 +225,7 @@ class ChainSourcesTest {
 
     @Test fun hoferSearchRequest() = runTest {
         val recorder = Recorder { hoferLive }
-        val offers = HoferSource(recorder.client, clock = clockAt("2026-12-17T10:00:00Z")).search("käse", region, 50)
+        val offers = HoferSource(recorder.client, clock = clockAt("2026-12-17T10:00:00Z")).search("käse", region, 30)
         val url = recorder.requests.single().url
         assertEquals("asl.api.hofer.at", url.host)
         assertEquals("/commerce/v3/product-search", url.encodedPath)
@@ -376,6 +390,39 @@ class ChainSourcesTest {
 
         val during = LidlSource.parseSearchResponse(lidlLive, Instant.parse("2026-12-21T12:00:00Z")).single()
         assertTrue(during.available)
+    }
+
+    /** Prices as Lidl sent them to the phone on 23.12.2026 (shortened). */
+    @Test fun lidlDealsAndSizes() {
+        fun offer(title: String, price: String, extra: String = "", start: Long = 0) = LidlSource.parseSearchResponse(
+            """{"items":[{"gridbox":{"data":{"productId":1,"fullTitle":"$title","brand":{"name":"${title.substringBefore(' ')}"},$extra"storeStartDate":$start,"price":{$price},"stockAvailability":{"badgeInfo":{"badges":[{"text":"in der Filiale von 28.12. - 29.12."}]}}}}}]}""",
+            Instant.parse("2026-12-23T00:00:00Z"),
+        ).single()
+
+        val brie = offer("CHEF SELECT Brie", """"basePrice":{"text":"1 kg = 9.16"},"packaging":{"text":"Je 250 g"},"price":2.29""")
+        assertEquals("€ 9,16/kg", brie.unitPrice?.format())
+
+        // the price counts from 4 cans on; one costs 1.59
+        val redBull = offer("RED BULL Edition", """"basePrice":{"text":"1 l = 3.80"},"discount":{"deletedPrice":1.59,"percentageDiscount":40},"packaging":{"text":"Ab 4 Stk. je 250 ml (Einzeln = 1.59)"},"oldPrice":1.59,"price":0.95""")
+        assertEquals(Cents(159) to null, redBull.price to redBull.regularPrice)
+        assertEquals("ab 4 Stk je € 0,95", redBull.promoText)
+        assertEquals(MultiBuy(4, Cents(95)), redBull.multiBuy)
+        assertEquals("€ 3,80/l", redBull.bestUnitPrice?.format()) // what Lidl says
+
+        val wine = offer("CIMAROSA Rosé", """"packaging":{"text":"Bei 6 Stk. je 0,75 l (Einzeln = 2.99)"},"price":1.99""")
+        assertEquals("6 um € 11,94", wine.promoText)
+        assertEquals(Cents(5 * 299), wine.totalFor(5))
+        assertEquals(Cents(6 * 199), wine.totalFor(6))
+
+        // a crate's price is the crate's
+        val beer = offer("KAISER Märzen", """"packaging":{"text":"Je 20x 0,5 l (Einzeln = 1.22)"},"price":13.80""", """"keyfacts":{"supplementalDescription":"<p>REGIONAL ERH&Auml;LTLICH</p>"},""")
+        assertEquals(Cents(1380), beer.price)
+        assertEquals("KAISER Märzen", beer.product.name)
+        assertEquals("in der Filiale von 28.12. - 29.12. · nur regional erhältlich", beer.promoText)
+
+        val soon = offer("FRESHONA Ananas", """"packaging":{"text":"Ab 2 Stk. je 850 ml (Einzeln = 2.29)"},"price":1.79""", start = 1798412400)
+        assertEquals("ab 2 Stk je € 1,79 · in der Filiale von 28.12. - 29.12.", soon.promoText)
+        assertFalse(soon.available)
     }
 
     @Test fun lidlSearchRequestAndEmptyAnswer() = runTest {

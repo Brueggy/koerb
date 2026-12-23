@@ -6,6 +6,7 @@ import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
 import at.koerb.model.Quantity
+import at.koerb.sales.SaleLine
 import at.koerb.scan.ProductMatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -59,67 +60,162 @@ data class SameProductMatch(
 
 /**
  * Finds the same product (same brand, same variant, preferably the same size) among another chain's hits.
- * Stricter than the scan's [ProductMatcher]: "Coca Cola Zero" never matches Pepsi Zero, Coca Cola Light or
- * Coca Cola Zero Lemon (that one only as an unsure guess when nothing better exists). Pure.
+ * Stricter than the scan's [ProductMatcher]: "Coca Cola Zero" never matches Pepsi Zero, Coca Cola Light or plain
+ * Coca Cola. A name with a word too many or too few is only an unsure guess, when nothing better exists. Pure.
  */
 object SameProduct {
-    private val generic get() = Words.generic
-
-    private fun words(text: String) = Words.meaningful(text).filter { it !in generic }
-
-    fun find(reference: Product, candidates: List<Offer>): SameProductMatch? =
-        candidates.mapNotNull { judge(reference, it) }.minWithOrNull(
-            compareBy<Judged> { it.tier }.thenBy { it.extra }.thenBy { it.missing }
+    fun find(reference: Product, candidates: List<Offer>, sameCodes: Set<String> = emptySet()): SameProductMatch? {
+        val codes = sameCodes + setOfNotNull(reference.gtin?.let(ProductMatcher::normalizeGtin))
+        return candidates.mapNotNull { judge(reference, it, codes) }.minWithOrNull(
+            compareBy<Judged> { it.tier }.thenBy { it.differences }
                 .thenBy { !it.match.offer.available }.thenBy { it.match.comparablePrice.value },
         )?.match
-
-    private data class Judged(val match: SameProductMatch, val tier: Int, val extra: Int, val missing: Int)
-
-    private fun judge(reference: Product, offer: Offer): Judged? {
-        val candidate = offer.product
-        val sameSize = ProductMatcher.sameSize(reference.quantity, candidate.quantity)
-        val refGtin = reference.gtin
-        if (refGtin != null && candidate.gtin != null &&
-            ProductMatcher.normalizeGtin(refGtin) == ProductMatcher.normalizeGtin(candidate.gtin)
-        ) {
-            return Judged(SameProductMatch(offer, sameGtin = true, sameSize = sameSize, certain = true, reference.quantity), 0, 0, 0)
-        }
-
-        val refWords = words(SearchTerms.searchText(reference))
-        val candWords = words(SearchTerms.searchText(candidate))
-        val brandWords = reference.brand?.let(::words).orEmpty().distinct()
-        // same brand: every brand word turns up in the candidate
-        if (brandWords.isNotEmpty() && !brandWords.all { Words.matchesAny(it, candWords) }) return null
-        val core = refWords.filter { it !in brandWords }.distinct()
-        if (refWords.isEmpty() || (brandWords.isEmpty() && core.isEmpty())) return null
-
-        val missing = core.count { !Words.matchesAny(it, candWords) }
-        // words the candidate has on top, counting repeats ("Zero Zero" is the caffeine-free one)
-        val extra = candWords.groupingBy { it }.eachCount().entries.sumOf { (word, count) ->
-            if (brandWords.any { Words.matches(it, word) }) return@sumOf 0 // "Coca-Cola … Cola Zero" (dm)
-            val inReference = refWords.count { Words.matches(it, word) || Words.matches(word, it) }
-            (count - inReference).coerceAtLeast(0)
-        }
-
-        val certain = missing == 0 && extra == 0
-        val unsure = (missing == 0 && extra == 1) || (missing == 1 && core.size >= 2 && extra == 0)
-        val tier = when {
-            certain && sameSize != false -> 1
-            unsure && sameSize == true -> 2
-            certain -> 3 // same product, other pack size
-            else -> return null
-        }
-        return Judged(SameProductMatch(offer, sameGtin = false, sameSize = sameSize, certain = certain, reference.quantity), tier, extra, missing)
     }
 
-    /** What to search for in the other chains: brand and product words, without sizes and packaging. */
+    /**
+     * One match per chain. A sure match with a barcode finds the same barcode in the other chains, even under a vague
+     * name: Lidl's "BARILLA Sugo" has the barcode of MPREIS's "Barilla Arrabbiata Sauce".
+     */
+    fun findAll(reference: Product, candidates: Map<Chain, List<Offer>>): Map<Chain, SameProductMatch?> {
+        val first = candidates.mapValues { (_, offers) -> find(reference, offers) }
+        val codes = first.values.filterNotNull().filter { it.certain && it.sameSize == true }
+            .mapNotNullTo(HashSet()) { it.offer.product.gtin?.let(ProductMatcher::normalizeGtin) }
+        return first.mapValues { (chain, match) ->
+            if (match?.certain == true || codes.isEmpty()) match else find(reference, candidates.getValue(chain), codes)
+        }
+    }
+
+    private data class Judged(val match: SameProductMatch, val tier: Int, val differences: Int)
+
+    private fun judge(reference: Product, offer: Offer, codes: Set<String>): Judged? {
+        val candidate = offer.product
+        val sameSize = ProductMatcher.sameSize(reference.quantity, candidate.quantity)
+        if (candidate.gtin != null && ProductMatcher.normalizeGtin(candidate.gtin) in codes) {
+            return Judged(SameProductMatch(offer, sameGtin = true, sameSize = sameSize, certain = true, reference.quantity), 0, 0)
+        }
+        val names = differences(reference, candidate) ?: return null
+        // nothing but the brand and no size: a "Red Bull" for € 9,99 is a drinking glass
+        val differences = if (names == 0 && sameSize == null && ProductName.of(candidate).isOnlyBrand) 1 else names
+        val certain = differences == 0
+        val tier = when {
+            certain && sameSize == true -> 1
+            certain && sameSize == null -> 2
+            sameSize == true -> 3
+            certain -> 4 // same product, other pack size
+            sameSize == null && differences == 1 -> 5
+            else -> return null
+        }
+        return Judged(SameProductMatch(offer, sameGtin = false, sameSize = sameSize, certain = certain, reference.quantity), tier, differences)
+    }
+
+    /** 0 = the same name, more = a guess, null = another product. */
+    internal fun differences(reference: Product, candidate: Product): Int? {
+        val wanted = kindsOf(reference)
+        val offered = kindsOf(candidate)
+        val best = wanted.flatMap { a -> offered.mapNotNull { b -> differences(a, b) } }.minOrNull() ?: return null
+        // "Coca-Cola, Fanta oder Sprite": right, but the user should see that it's a shared offer
+        val shared = wanted.size > 1 || offered.size > 1 || (wanted + offered).any { it.severalKinds }
+        return if (shared) best + 1 else best
+    }
+
+    /** One name, or one for each kind of a shared offer. */
+    private fun kindsOf(product: Product): List<ProductName> =
+        ProductName.kinds(product.name).map { kind -> ProductName.of(product, kind) }.ifEmpty { listOf(ProductName.of(product)) }
+
+    private fun differences(a: ProductName, b: ProductName): Int? {
+        if (a.contradicts(b)) return null
+        val brand = commonBrand(a, b) ?: return null
+        val left = a.core(brand.leftWords)
+        val right = b.core(brand.rightWords)
+        if (left.isEmpty() && right.isEmpty() && a.brand.isEmpty() && b.brand.isEmpty()) return null
+
+        val onlySeason = left.all { it in ProductName.SEASONAL } != right.all { it in ProductName.SEASONAL }
+        if (onlySeason && a.diet == b.diet) {
+            if (a.edition != null && a.edition == b.edition) return 1 // "Winter Edition" and "Winter Edition Pistachio & Berries"
+            if (right == ProductName.ANY_EDITION && a.edition != null || left == ProductName.ANY_EDITION && b.edition != null) return 2
+        }
+        fun List<String>.aloneAgainst(others: List<String>) = filterIndexed { i, word ->
+            others.none { Spelling.same(word, it) || partOf(i, this, it) } && !joined(word, others)
+        }
+        val alone = left.aloneAgainst(right)
+        val otherAlone = right.aloneAgainst(left)
+        val common = minOf(left.size - alone.size, right.size - otherAlone.size)
+        val related = alone.count { word -> otherAlone.any { Spelling.related(word, it) } }
+        val missing = alone.count { word -> otherAlone.none { Spelling.related(word, it) } }
+        val extra = otherAlone.count { word -> alone.none { Spelling.related(word, it) } }
+        if (missing > 0 && extra > 0) return null // another flavour, not a longer name
+
+        val diet = when {
+            a.diet == b.diet -> 0
+            // some shops say "zero sugar" where others don't, once the rest names the product
+            common >= 2 && (a.diet - b.diet) + (b.diet - a.diet) == setOf("zero") -> 1
+            else -> return null
+        }
+        val total = missing + extra + related + diet + (if (brand.foreign) 1 else 0)
+        return when {
+            total == 0 -> 0
+            // "White Edition" is enough to know which one
+            a.edition != null && a.edition == b.edition -> 1
+            common == 0 -> null // "Coca Cola" and "Coca Cola Cherry"
+            total == 1 || total <= common -> total
+            else -> null
+        }
+    }
+
+    /** [word] is two of [others] written together: "Zitronenschnitten", "Zitronen-Schnitten". */
+    private fun joined(word: String, others: List<String>): Boolean =
+        others.zipWithNext().any { (first, second) -> Spelling.same(first + second, word) }
+
+    /** The word at [index] of [words] and a neighbour, written together, are [whole]. */
+    private fun partOf(index: Int, words: List<String>, whole: String): Boolean =
+        listOf(index - 1, index).any { i -> i >= 0 && i + 1 < words.size && Spelling.same(words[i] + words[i + 1], whole) }
+
+    private class CommonBrand(val leftWords: List<String>, val rightWords: List<String>, val foreign: Boolean)
+
+    /** The brand both carry, or null for different brands. "Barilla" and "Barilla Classic" are one brand. */
+    private fun commonBrand(a: ProductName, b: ProductName): CommonBrand? {
+        fun List<String>.allIn(other: List<String>) = isNotEmpty() && all { word -> other.any { Spelling.same(word, it) } }
+        return when {
+            a.brand.isEmpty() && b.brand.isEmpty() -> CommonBrand(emptyList(), emptyList(), foreign = false)
+            a.brand.isNotEmpty() && a.brand.joinToString("") == b.brand.joinToString("") -> CommonBrand(a.brand, b.brand, foreign = false)
+            b.brand.isNotEmpty() && a.brand.allIn(b.brand) -> CommonBrand(a.brand, a.brand, foreign = false)
+            a.brand.isNotEmpty() && b.brand.allIn(a.brand) -> CommonBrand(b.brand, b.brand, foreign = false)
+            // HOFER sells "Fanta Orange" under the brand COCA-COLA
+            a.brand.allIn(b.wholeName) -> CommonBrand(a.brand, a.brand + b.brand, foreign = b.brand.isNotEmpty())
+            b.brand.allIn(a.wholeName) -> CommonBrand(b.brand + a.brand, b.brand, foreign = a.brand.isNotEmpty())
+            else -> null
+        }
+    }
+
+    /** What to search for in the other chains: brand and product words, without sizes, packaging and filler words. */
     fun searchQuery(product: Product): String {
-        val raw = (listOfNotNull(product.brand) + product.name).joinToString(" ").split(Regex("""[\s,]+"""))
+        val raw = (listOfNotNull(product.brand) + product.name).joinToString(" ").split(Regex("""[\s,*]+"""))
         val kept = raw.filter { token ->
             val folded = Words.all(token)
-            folded.isNotEmpty() && folded.none { it.any(Char::isDigit) || it in generic }
+            folded.isNotEmpty() && folded.none { it.any(Char::isDigit) } && folded.any { it !in Words.generic && it !in ProductName.NEUTRAL }
         }
         return kept.distinctBy { Words.normalize(it) }.take(6).joinToString(" ").ifBlank { product.name }
+    }
+
+    /**
+     * Whether the brand alone could find more: after an empty answer, or one with other products of the brand. A shop
+     * that sent only other brands (Hofer and dm answer to every single word) doesn't sell it.
+     */
+    fun worthAskingAgain(reference: Product, answer: List<Offer>): Boolean {
+        if (answer.isEmpty()) return true
+        val wanted = ProductName.of(reference)
+        return find(reference, answer) == null && answer.any { commonBrand(wanted, ProductName.of(it.product))?.foreign == false }
+    }
+
+    /**
+     * A second try in the chains that found nothing: only the brand, because "Monster Ultra Fantasy Ruby Red" is
+     * just "Monster Ruby Red" elsewhere. None for store brands, which other chains don't sell.
+     */
+    fun brandQuery(product: Product): String? {
+        val brand = product.brand?.takeUnless { it.any(Char::isDigit) } ?: return null
+        if (SaleLine.isStoreBrand(product.key.chain, brand)) return null
+        val query = searchQuery(product.copy(name = brand))
+        return query.takeIf { it.isNotBlank() && Words.normalize(it) != Words.normalize(searchQuery(product)) }
     }
 }
 
@@ -256,9 +352,14 @@ class PriceCompareService(private val search: SearchService) {
     suspend fun compare(reference: Offer): ProductComparison {
         val own = reference.product.key.chain
         val results = search.searchRaw(SameProduct.searchQuery(reference.product), skip = setOf(own))
-        val chains = results.map { result ->
-            ChainPrice(result.chain, SameProduct.find(reference.product, result.offers), result.error)
+        val hits = results.associateTo(LinkedHashMap()) { it.chain to it }
+        val without = hits.values.filter { it.error == null && SameProduct.worthAskingAgain(reference.product, it.offers) }.map { it.chain }
+        SameProduct.brandQuery(reference.product)?.takeIf { without.isNotEmpty() }?.let { query ->
+            // a failed second try leaves the first answer: that chain simply has no match
+            search.searchRaw(query, skip = hits.keys - without.toSet() + own).filter { it.error == null }.forEach { hits[it.chain] = it }
         }
+        val chains = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
+            .map { (chain, match) -> ChainPrice(chain, match, hits.getValue(chain).error) }
         val ownPrice = ChainPrice(own, SameProductMatch(reference, sameGtin = true, sameSize = true, certain = true), null)
         return ProductComparison.sorted(reference, listOf(ownPrice) + chains)
     }

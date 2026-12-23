@@ -36,8 +36,10 @@ import kotlinx.serialization.json.JsonObject
  *   tells which, and such prices are scaled to per kg.
  * - Everything on sale: the button "Im Angebot" of the Produktwelt (22.12.2026, opened once in a browser) sends
  *   GET …/search/v1/navigation?query=*&sort=Relevancy:asc&page=1&marketId=8999&filter=inAngebot:true
- *   &filter=pwCategoryIds:lebensmittel&hitsPerPage=32; 905 offers in "Lebensmittel" that day. Körb itself hasn't sent
- *   it yet. "getraenke" is the name of that department's page.
+ *   &filter=pwCategoryIds:lebensmittel&hitsPerPage=32. "getraenke" is the name of that department's page. Tried on the
+ *   phone on 23.12.2026: 950 offers in food (30 pages) and 552 in drinks (18 pages).
+ * - The shop never sends more than 32 hits per page, whatever `hitsPerPage` says (search and navigation, 23.12.2026);
+ *   `paging.pageCount` is the number of pages at the size it really used.
  * - `geoValues.available` is false for every product (online ordering, which Spar doesn't offer), so it is ignored.
  */
 class SparSource(
@@ -50,7 +52,7 @@ class SparSource(
 
     override suspend fun searchPage(query: String, region: RegionContext, page: Int): SearchPage {
         val body = load(query, page, PAGE_SIZE)
-        return SearchPage.of(parseSearchResponse(body), intIn(body, "totalHits"), page, PAGE_SIZE)
+        return SearchPage(parseSearchResponse(body), hasMore(body, page))
     }
 
     override val hasSalesList: Boolean get() = true
@@ -66,14 +68,16 @@ class SparSource(
                 parameter("filter", "inAngebot:true")
                 parameter("showPermutedSearchParams", false)
                 parameter("filter", "pwCategoryIds:$department")
-                parameter("hitsPerPage", LIST_PAGE_SIZE)
+                parameter("hitsPerPage", PAGE_SIZE)
             }.bodyAsText()
         }
-        // the shop's own count of pages, in case it gives fewer hits per page than asked for
+        return DEPARTMENTS.answer(onlySales(chain, parseSearchResponse(body)), hasMore(body, number), page)
+    }
+
+    /** By the shop's own count of pages, in case it gives fewer hits per page than asked for. */
+    private fun hasMore(body: String, page: Int): Boolean {
         val pages = intIn(body, "paging", "pageCount")
-        val total = intIn(body, "totalHits") ?: 0
-        val more = if (pages != null) number + 1 < pages else (number + 1) * LIST_PAGE_SIZE < total
-        return DEPARTMENTS.answer(onlySales(chain, parseSearchResponse(body)), more, page)
+        return if (pages != null) page + 1 < pages else (page + 1) * PAGE_SIZE < (intIn(body, "totalHits") ?: 0)
     }
 
     private suspend fun load(query: String, page: Int, size: Int): String = gate.pass {
@@ -92,8 +96,7 @@ class SparSource(
         /** The price list spar.at's Produktwelt uses when no store is chosen. */
         const val MARKET_ID = "8999"
         const val LIST_URL = "https://api-scp.spar-ics.com/ecom/pw/v1/search/v1/navigation"
-        private const val PAGE_SIZE = 50
-        private const val LIST_PAGE_SIZE = 100
+        private const val PAGE_SIZE = 32
         private val DEPARTMENTS = Departments("lebensmittel", "getraenke")
         private const val WEB_BASE = "https://www.spar.at/produktwelt/"
 
