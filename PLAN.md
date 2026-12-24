@@ -102,7 +102,7 @@ Assumptions I made. Change them if they're wrong:
 - A shop that answered with nothing, or only with other products of the brand, is asked once more for just the brand (not for store brands). dm answered 429 once during many searches in a row; Körb then pauses it, as planned.
 - HOFER's search mixes in unrelated products, so it is asked for 60 hits instead of 30, still in one request.
 
-**Sold, but not found (23.12.2026, after 0.4.0):** the user bought Monster Ultra White at HOFER and says Lidl has it too; Körb showed three other cans at SPAR and "nichts gefunden" at HOFER and Lidl. A missing hit never proves that a shop doesn't sell something.
+**Sold, but not found (23.12.2026, released in 0.4.1):** the user bought Monster Ultra White at HOFER and says Lidl has it too; Körb showed three other cans at SPAR and "nichts gefunden" at HOFER and Lidl. A missing hit never proves that a shop doesn't sell something.
 - **SPAR has the can, under a name that doesn't say so**: product 2020005440838 is "Monster Energy" + "Energy Drink zero sugar" (€ 1,69). Only its web address says "monster-energy-drink-ultra-white" (seen in the public catalogue of Lyzev/pricewatch, 23.12.2026). It was in the answer to "monster energy" all along, and Körb even took it for BILLA's "Green Zero". Now `ProductName.completed` takes the missing words from the address when the name only says what kind of thing it is, and "monster ultra white" is asked again as "monster energy" (`KnownNames.wholeRange`). Over SPAR's 43,699 products this changes four names, all rightly. Addresses can't be trusted in general: "Mezzo Mix zero" has "mezzo-mix-orange".
 - A completed name isn't one that SPAR's search finds, so the daily check asks for the brand when the name finds nothing (`refreshQueries`).
 - **HOFER**: not in its product search ("monster energy": 7 hits, none of them Monster), nor among the 6520 HOFER products of the archive (2023 to 2025), nor in another project's copy of 10.11.2026 (1233 products). Asking for one store (`servicePoint=A613`, tried through the phone on 23.12.2026) gives the same 7 hits.
@@ -114,7 +114,7 @@ Assumptions I made. Change them if they're wrong:
 - Similar products stay closed while another shop has the real one (`closedAtFirst`), and HOFER, Lidl and PENNY say that they don't list everything online (`Chain.rangeNote`).
 - Tried on the phone on 23.12.2026 with live answers: "monster ultra white" shows BILLA and SPAR at € 1,69 each, and nothing else at SPAR; the price check finds SPAR's can again.
 
-**Lidl's and PENNY's normal prices, "derzeit nicht im Angebot" (23.12.2026, not released yet, not tried on the phone yet):** many of their offers name the normal price ("statt € 1,69", or "Einzeln = 1.59" next to a multi-buy deal).
+**Lidl's and PENNY's normal prices, "derzeit nicht im Angebot" (23.12.2026, released in 0.4.1; tried on the phone on 24.12.2026):** many of their offers name the normal price ("statt € 1,69", or "Einzeln = 1.59" next to a multi-buy deal).
 - `NormalPriceReader` reads both lists once a day after the price check, Lidl's usually in one request and PENNY's page by page (`SalesWork`), and keeps those prices with their date (table `normal_prices`, database version 5). If the user follows all offers of one of them, that check's answer is used instead. Prices in ordinary searches there are kept too. A shop that doesn't answer is left alone for an hour; prices not named again for 180 days are forgotten.
 - When a product isn't on offer, search, comparison, basket comparison and scan use that price and say "derzeit nicht im Angebot · Normalpreis vom …" (`PriceScope.NormalPrice`). An announced offer doesn't count before it starts: "bald € 0,84 · in der Filiale von …".
 - In the basket the normal price follows when the offer is over (after two checks without it, as for missing products), with one message: "Nicht mehr im Angebot".
@@ -125,7 +125,7 @@ Assumptions I made. Change them if they're wrong:
 - Fixed on the way: some multi-buy deals have their single price in another field, so Körb showed the deal's price as the price of one ("Ab 3 Stk. je 125 g", € 0,65 instead of € 0,75). "Verschiedene Sorten" is now part of an offer's name, so it can match every kind, as unsure.
 - **Offers only for Lidl Plus users** (28 of 246 in the copy of 10.11.2026) have no ordinary price in the answer. They now show, marked "nur mit Lidl Plus". Where they name the single price ("Einzeln = 2.99"), that is the price, because everyone pays it. The struck-through price there can be the manufacturer's without saying so, so it isn't used.
 - **The usual pack next to a bigger one on offer** ("Sortimentsprodukt: 10 Stk. = 2.66") becomes a normal price of its own. It is never counted as an offer.
-
+- Tried on the phone on 24.12.2026 with live answers: both lists were read (31 normal prices from Lidl, 206 from PENNY), a version 4 database was upgraded, and "monster ultra white" shows € 1,69 at BILLA, SPAR, Lidl and PENNY, in the search, the comparison and the basket comparison. The message when an offer ends, and what happens in the basket then, haven't been seen on a phone.
 - A normal price older than 90 days says "kann sich geändert haben" (24.12.2026): of HOFER's last known prices only 71 to 81 % were still right after that time.
 
 **Six ways to a price for everything HOFER, Lidl and PENNY sell (looked into on 23./24.12.2026, from public pages, saved copies and other projects' code; nothing was sent to the shops):**
@@ -136,7 +136,7 @@ Assumptions I made. Change them if they're wrong:
 - **Calculating prices.** Not good enough to pass for real prices, so not built. It did show how fast a known price gets old, see above.
 - **Photos of receipts and shelf labels.** Works in a prototype, on branch `receipt-scan`: with public photos of HOFER and Lidl, none of the 75 receipt prices and 18 label prices that it called verified was wrong. Text was recognised on the Mac; Android's recogniser hasn't been tried, and there was no PENNY receipt. No screens yet. **Whether to build it is the user's decision**, because somebody has to take the photos.
 
-**Next release:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
+**Later:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
 How the app behaves toward the chains:
 - It identifies itself honestly in the User-Agent.
