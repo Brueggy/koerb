@@ -68,7 +68,10 @@ object SameProduct {
         val codes = sameCodes + setOfNotNull(reference.gtin?.let(ProductMatcher::normalizeGtin))
         return candidates.mapNotNull { judge(reference, it, codes) }.minWithOrNull(
             compareBy<Judged> { it.tier }.thenBy { it.differences }
-                .thenBy { !it.match.offer.available }.thenBy { it.match.comparablePrice.value },
+                .thenBy { !it.match.offer.available }
+                // of two earlier prices, the newer one counts
+                .thenByDescending { it.match.offer.scope.rememberedFrom?.toEpochDays() ?: Long.MAX_VALUE }
+                .thenBy { it.match.comparablePrice.value },
         )?.match
     }
 
@@ -308,6 +311,9 @@ data class ChainBasket(
     /** Products that aren't on offer now, at the normal price the shop named earlier. */
     val atNormalPrice: Int get() = found.values.count { it.offer.isNormalPrice }
 
+    /** Products that the shop doesn't show, at the price in the user's photo of a receipt or label. */
+    val fromPhotos: Int get() = found.values.count { it.offer.isFromPhoto }
+
     /** Matches the user should check, because the names differ a little. */
     val uncertain: Int get() = found.values.count { !it.certain }
 }
@@ -379,11 +385,11 @@ class PriceCompareService(private val search: SearchService) {
         }
         val offered = SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers })
         // not on offer today, but the shop has named the normal price
-        val normal = hits.values.filter { it.error == null && it.normalPrices.isNotEmpty() && offered[it.chain]?.offer?.available != true }
+        val normal = hits.values.filter { it.error == null && it.rememberedPrices.isNotEmpty() && offered[it.chain]?.offer?.available != true }
         val usual = if (normal.isEmpty()) {
             emptyMap()
         } else {
-            SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers } + normal.associate { it.chain to it.normalPrices })
+            SameProduct.findAll(reference.product, hits.values.associate { it.chain to it.offers } + normal.associate { it.chain to it.rememberedPrices })
                 .filterKeys { chain -> normal.any { it.chain == chain } }
         }
         val chains = offered.map { (chain, match) ->

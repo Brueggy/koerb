@@ -141,12 +141,12 @@ class LidlNormalPriceTest {
         val repository = KoerbRepository(FakeDao(), clock)
         repository.followLine(SaleLine.wholeStore(Chain.LIDL))
         SalesChecker(repository, mapOf(Chain.LIDL to Shop(Chain.LIDL, eggs)), clock).check()
-        assertEquals("10 Stk", repository.normalPrices(Chain.LIDL).single().product.quantity?.label())
+        assertEquals("10 Stk", repository.rememberedPrices(Chain.LIDL).single().product.quantity?.label())
         assertFalse(eggs.last().isSale)
         // seen again later as a remembered price: keeps its date
         clock.now += 5.days
         repository.rememberNormalPrices(listOf(eggs.last()))
-        assertEquals(PriceScope.NormalPrice(LocalDate(2026, 12, 23)), repository.normalPrices(Chain.LIDL).single().scope)
+        assertEquals(PriceScope.NormalPrice(LocalDate(2026, 12, 23)), repository.rememberedPrices(Chain.LIDL).single().scope)
     }
 
     @Test fun severalKindsAreNamed() {
@@ -193,7 +193,7 @@ class NormalPriceTest {
         assertEquals(0, billa.lists) // shows its normal prices anyway
         clock.now += 1.days
         assertTrue(reader.isDue())
-        assertEquals(listOf(Cents(169)), repository.normalPrices(Chain.LIDL).map { it.price })
+        assertEquals(listOf(Cents(169)), repository.rememberedPrices(Chain.LIDL).map { it.price })
     }
 
     @Test fun pennyNamesItsNormalPricesToo() = runTest {
@@ -230,7 +230,7 @@ class NormalPriceTest {
         assertFalse(reader.isDue())
         reader.readIfDue()
         assertEquals(1, lidl.lists)
-        assertEquals(Cents(169), repository.normalPrices(Chain.LIDL).single().price)
+        assertEquals(Cents(169), repository.rememberedPrices(Chain.LIDL).single().price)
     }
 
     @Test fun keepsTheNewestPriceOfAProductAndForgetsOldOnes() = runTest {
@@ -238,16 +238,16 @@ class NormalPriceTest {
         clock.now += 60.days
         // the next offer: another number and name, the same barcode
         repository.rememberNormalPrices(listOf(offer(Chain.LIDL, "2", "MONSTER Ultra White", "MONSTER", 99, before = 179, gtin = "05060337500401")))
-        val known = repository.normalPrices(Chain.LIDL).single()
+        val known = repository.rememberedPrices(Chain.LIDL).single()
         assertEquals(Cents(179), known.price)
         assertEquals(PriceScope.NormalPrice(LocalDate(2027, 2, 17)), known.scope)
         assertNull(known.product.webUrl) // Lidl's page is gone after the offer
-        assertTrue(repository.normalPrices(Chain.BILLA).isEmpty())
+        assertTrue(repository.rememberedPrices(Chain.BILLA).isEmpty())
         // for the one in the basket, under its own number
-        val mine = assertNotNull(repository.normalPrice(monster.product.copy(gtin = "5060337500401")))
+        val mine = assertNotNull(repository.rememberedPrice(monster.product.copy(gtin = "5060337500401")))
         assertEquals("1" to Cents(179), mine.product.key.chainProductId to mine.price)
         clock.now += KoerbRepository.FORGET_NORMAL_PRICES + 1.days
-        assertTrue(repository.normalPrices(Chain.LIDL).isEmpty())
+        assertTrue(repository.rememberedPrices(Chain.LIDL).isEmpty())
     }
 
     @Test fun searchShowsTheNormalPriceWhenTheOfferIsOver() = runTest {
@@ -315,7 +315,7 @@ class NormalPriceTest {
         assertEquals("$note, kann sich geändert haben", availabilityNote(Chain.LIDL, known.scope, known.available, today = LocalDate(2027, 1, 5)))
         val match = PriceCompareService(search).compare(billaCan).chains.first { it.chain == Chain.LIDL }.match!!
         assertEquals(Cents(169) to false, match.offer.price to match.certain)
-        assertTrue(repository.normalPrices(Chain.BILLA).isEmpty())
+        assertTrue(repository.rememberedPrices(Chain.BILLA).isEmpty())
 
         // next to the can itself, on offer or not, the price for all kinds isn't needed
         lidl.offers = listOf(monster)
@@ -329,10 +329,10 @@ class NormalPriceTest {
 
         // what Lidl says from now on counts more
         repository.rememberNormalPrices(listOf(offer(Chain.LIDL, "7", known.product.name, "MONSTER", 89, before = 179, gtin = "5060337500401")))
-        assertEquals(1, repository.normalPrices(Chain.LIDL).count { it.product.name == known.product.name })
-        assertEquals(Cents(179), repository.normalPrices(Chain.LIDL).first { it.product.name == known.product.name }.price)
+        assertEquals(1, repository.rememberedPrices(Chain.LIDL).count { it.product.name == known.product.name })
+        assertEquals(Cents(179), repository.rememberedPrices(Chain.LIDL).first { it.product.name == known.product.name }.price)
         clock.now += KoerbRepository.FORGET_NORMAL_PRICES + 1.days
-        assertTrue(repository.normalPrices(Chain.LIDL).isEmpty())
+        assertTrue(repository.rememberedPrices(Chain.LIDL).isEmpty())
     }
 
     @Test fun aScanFindsTheNormalPrice() = runTest {
@@ -396,9 +396,9 @@ class NormalPriceTest {
     }
 
     @Test fun whatIsSaidWhenAShopHasNothing() {
-        assertEquals("Derzeit nicht im Angebot. Lidl zeigt online fast nur Aktionen. Im Geschäft gibt es mehr.", notFoundSentence(Chain.LIDL))
+        assertEquals("Derzeit nicht im Angebot. Lidl zeigt online fast nur Aktionen. Im Geschäft gibt es mehr. Tipp: Preis vom Foto.", notFoundSentence(Chain.LIDL))
         assertTrue(notFoundSentence(Chain.PENNY).startsWith("Derzeit nicht im Angebot. PENNY"))
-        assertEquals("Online nicht gefunden. HOFER zeigt online nicht alles, was es im Geschäft gibt.", notFoundSentence(Chain.HOFER))
+        assertEquals("Online nicht gefunden. HOFER zeigt online nicht alles, was es im Geschäft gibt. Tipp: Preis vom Foto.", notFoundSentence(Chain.HOFER))
         assertEquals("Online nicht gefunden.", notFoundSentence(Chain.SPAR))
         assertEquals("derzeit nicht verfügbar", availabilityNote(Chain.BILLA, PriceScope.National, false))
         assertNull(availabilityNote(Chain.LIDL, PriceScope.National, true))

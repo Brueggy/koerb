@@ -30,6 +30,7 @@ fun BasketComparison.verdict(): BasketVerdict {
         if (best.atNormalPrice > 0) {
             add("${best.atNormalPrice} von $n Preisen bei ${best.chain.displayName} sind Normalpreise aus früheren Aktionen: derzeit nicht im Angebot.")
         }
+        if (best.fromPhotos > 0) add("${best.fromPhotos} von $n Preisen bei ${best.chain.displayName} ${if (best.fromPhotos == 1) "stammt" else "stammen"} von deinen Fotos.")
         if (best.uncertain > 0) {
             add("${best.uncertain} von $n Treffern bei ${best.chain.displayName} unsicher: bitte antippen und prüfen.")
             complete.firstOrNull { it.uncertain == 0 }?.let { add("Nur mit sicheren Treffern: ${it.chain.displayName} ${it.total.format()}") }

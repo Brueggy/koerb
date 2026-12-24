@@ -12,7 +12,10 @@ import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.RegionContext
 import at.koerb.model.SourceStatus
+import at.koerb.receipt.PhotoPriceService
+import at.koerb.receipt.PhotoText
 import at.koerb.refresh.BasketRefresher
+import at.koerb.refresh.RefreshPolicy
 import at.koerb.sales.NormalPriceReader
 import at.koerb.sales.SalesChecker
 import at.koerb.scan.OpenFoodFactsClient
@@ -31,10 +34,12 @@ import at.koerb.sources.createImageClient
 import at.koerb.sources.shopErrorText
 import at.koerb.ui.BasketCompareModel
 import at.koerb.ui.BasketModel
+import at.koerb.ui.PhotoPricesModel
 import at.koerb.ui.SalesModel
 import at.koerb.ui.SearchModel
 import io.ktor.client.HttpClient
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +47,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.todayIn
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 
@@ -87,12 +94,37 @@ class AppContainer(
         SalesModel(uiScope) { force, onProgress -> withContext(Dispatchers.Default) { salesChecker.check(force, onProgress) } }
     }
 
+    private val photoPrices = PhotoPriceService(repository, search)
+    internal val photoModel by lazy {
+        PhotoPricesModel(
+            uiScope,
+            today = { clock.todayIn(RefreshPolicy.ZONE) },
+            suggest = { chain, line -> withContext(Dispatchers.Default) { photoPrices.suggest(chain, line) } },
+            find = { chain, line, query -> withContext(Dispatchers.Default) { photoPrices.find(chain, line, query) } },
+            remember = photoPrices::remember,
+            forget = photoPrices::forget,
+            onChanged = searchModel::repeat,
+        )
+    }
+
+    /**
+     * The user took or chose a photo, see [PlatformActions.takePhoto]. [read] gets the text out of it, on the phone. Goes on
+     * when the screen is rotated or was thrown away while the camera was open.
+     */
+    fun photoTaken(read: suspend () -> Photo?) = photoModel.photoTaken(read)
+
     /** After a change of Bundesland or store: prices already on screen belong to the old one. */
     internal fun forgetResults() {
         searchModel.forgetResults()
         basketCompareModel.close()
     }
 }
+
+/**
+ * A photo of a receipt or shelf label and the text that the phone recognised in it. Never leaves the phone and isn't stored.
+ * [text] is measured in the pixels of [picture].
+ */
+class Photo(val text: PhotoText, val picture: ImageBitmap?, /** null if unknown (from the gallery). */ val takenOn: LocalDate?)
 
 /** What the shared UI needs from the platform (Android now, iOS later). */
 interface PlatformActions {
@@ -101,6 +133,12 @@ interface PlatformActions {
 
     /** Open the camera barcode scanner; returns the scanned code, or null if cancelled/unavailable. */
     suspend fun scanBarcode(): String?
+
+    /**
+     * Let the user photograph a receipt or shelf label, or choose a photo [fromGallery]. The result goes to
+     * [AppContainer.photoTaken]. Returns false if there is no app for that.
+     */
+    fun takePhoto(fromGallery: Boolean): Boolean = false
 
     /**
      * Load older price history for the basket in the background (Android: WorkManager, Wi-Fi only).
@@ -120,10 +158,10 @@ data class ChainSearchResult(
     /** Only when [offers] is empty: hits that match most of the search words. */
     val similar: List<Offer> = emptyList(),
     /**
-     * Only from [SearchService.searchRaw]: every normal price known for a shop that shows nothing but offers, whatever
-     * was searched for. For products that [offers] doesn't have.
+     * Only from [SearchService.searchRaw]: every price known from another day (a normal price that the shop named, or one
+     * from the user's photos), whatever was searched for. For products that [offers] doesn't have.
      */
-    val normalPrices: List<Offer> = emptyList(),
+    val rememberedPrices: List<Offer> = emptyList(),
 )
 
 /** Searches all chains that exist in the user's Bundesland, in parallel; one failing chain doesn't hide the others. */
@@ -138,7 +176,8 @@ class SearchService(
      * for "monster ultra white" but has the can among its "monster energy"). Hofer, dm and Penny send partial hits by
      * themselves, so asking them again would only be one more request.
      *
-     * Lidl and PENNY show little but offers. Products they aren't offering now follow with their last known normal price.
+     * No shop shows everything it sells: Lidl and PENNY little but offers, HOFER only a part. What is known from another
+     * day follows: the normal price that the shop named last, or a price from the user's photos.
      */
     suspend fun search(query: String): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
@@ -150,7 +189,7 @@ class SearchService(
             repository.rememberNormalPrices(shown)
             val now = terms.split(shown)
             // a search for just a number would fit everything
-            val known = if (terms.required.isEmpty()) emptyList() else repository.normalPrices(source.chain)
+            val known = if (terms.required.isEmpty()) emptyList() else repository.rememberedPrices(source.chain)
             val later = terms.split(known.filter { offer -> shown.none { it.product.isSameItemAs(offer.product) } })
             // an old price for all kinds says nothing next to a closer hit
             val exact = (now.exact.ifEmpty { now.allKinds } + later.exact).ifEmpty { later.allKinds }
@@ -162,7 +201,7 @@ class SearchService(
     suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> = eachChain(skip) { source, region ->
         val offers = source.search(query, region)
         repository.rememberNormalPrices(offers)
-        ChainSearchResult(source.chain, offers, normalPrices = repository.normalPrices(source.chain))
+        ChainSearchResult(source.chain, offers, rememberedPrices = repository.rememberedPrices(source.chain))
     }
 
     private suspend fun eachChain(
@@ -171,9 +210,9 @@ class SearchService(
     ): List<ChainSearchResult> = coroutineScope {
         val region = repository.regionContext()
         region.visibleChains()
-            .filter { it.status != SourceStatus.PRESENCE_ONLY && it !in skip }
+            .filter { it !in skip && (it.status != SourceStatus.PRESENCE_ONLY || repository.rememberedPrices(it).isNotEmpty()) }
             .map { chain ->
-                val source = sources[chain]
+                val source = sources[chain] ?: NothingOnline(chain).takeIf { chain.status == SourceStatus.PRESENCE_ONLY }
                 async {
                     when {
                         source == null -> ChainSearchResult(chain, emptyList(), NOT_CONNECTED)
@@ -187,6 +226,11 @@ class SearchService(
                     }
                 }
             }.awaitAll()
+    }
+
+    /** A shop without prices on the internet: there are only those from the user's photos. */
+    private class NothingOnline(override val chain: Chain) : ChainSource {
+        override suspend fun search(query: String, region: RegionContext, limit: Int): List<Offer> = emptyList()
     }
 
     companion object {

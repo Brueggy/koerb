@@ -83,7 +83,7 @@ data class SaleLine(val chain: Chain, val name: String, val wholeStore: Boolean 
 }
 
 /** On sale: reduced, with a multi-buy deal, or announced as a promotion. Lidl's website lists nothing but its weekly offers. */
-val Offer.isSale: Boolean get() = !isNormalPrice && (isPromo || promoText != null || product.key.chain == Chain.LIDL)
+val Offer.isSale: Boolean get() = !isRemembered && (isPromo || promoText != null || product.key.chain == Chain.LIDL)
 
 /** How much one item is reduced, in percent, multi-buy deals included; null if the shop doesn't say. */
 val Offer.discountPercent: Int?

@@ -2,6 +2,8 @@ package at.koerb
 
 import at.koerb.data.BasketItemEntity
 import at.koerb.data.BasketRow
+import at.koerb.data.ConfirmedNameEntity
+import at.koerb.data.SeenPriceEntity
 import at.koerb.data.HistoryImportEntity
 import at.koerb.data.ImportedPriceEntity
 import at.koerb.data.KoerbDao
@@ -408,6 +410,16 @@ internal class FakeDao : KoerbDao {
     override suspend fun normalPrices(chain: String) =
         normalPrices.values.filter { it.chain == chain }.sortedWith(compareByDescending<NormalPriceEntity> { it.namedAtEpochMs }.thenBy { it.productKey })
     override suspend fun deleteNormalPricesBefore(before: Long) { normalPrices.values.removeAll { it.namedAtEpochMs < before }; changed() }
+    private val seenPrices = linkedMapOf<String, SeenPriceEntity>()
+    private var confirmedNames = emptyList<ConfirmedNameEntity>()
+    override suspend fun upsertSeenPrice(price: SeenPriceEntity) { seenPrices[price.productKey] = price; changed() }
+    override suspend fun seenPrice(productKey: String) = seenPrices[productKey]
+    override suspend fun seenPrices(chain: String) = seenPrices.values.filter { it.chain == chain }.sortedByDescending { it.epochDay }
+    override fun observeSeenPrices() = watch { seenPrices.values.sortedByDescending { it.storedAtEpochMs } }
+    override suspend fun deleteSeenPrice(productKey: String) { seenPrices.remove(productKey); changed() }
+    override suspend fun confirmedNames(chain: String) = confirmedNames.filter { it.chain == chain }
+    override suspend fun deleteConfirmedNames(chain: String) { confirmedNames = confirmedNames.filter { it.chain != chain }; changed() }
+    override suspend fun insertConfirmedNames(names: List<ConfirmedNameEntity>) { confirmedNames = confirmedNames + names; changed() }
     override suspend fun setting(name: String) = settings[name]
     override fun observeSetting(name: String) = watch { settings[name] }
     override suspend fun putSetting(setting: SettingEntity) { settings[setting.name] = setting.value; changed() }

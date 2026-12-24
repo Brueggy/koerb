@@ -50,9 +50,20 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
-        <!-- Download the barcode scanner module at install time instead of on first scan. -->
+        <!-- Download the barcode scanner module at install time instead of on first scan. "barcode" reads receipts' QR codes. -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="barcode_ui" />
+            android:value="barcode_ui,barcode" />
+
+        <!-- Lets the camera app put a photo of a receipt or label into Körb's cache, so Körb needs no camera permission. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/photo_paths" />
+        </provider>
     </application>
 </manifest>

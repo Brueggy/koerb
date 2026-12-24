@@ -19,6 +19,9 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 7
         versionName = "0.4.1"
+
+        // Text recognition brings about 4 MB of native code per processor type. These two are what phones have.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildFeatures {
@@ -45,5 +48,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.play.services.code.scanner)
+    implementation(libs.mlkit.text.recognition)
+    implementation(libs.play.services.mlkit.barcode)
     implementation(libs.androidx.fragment)
 }

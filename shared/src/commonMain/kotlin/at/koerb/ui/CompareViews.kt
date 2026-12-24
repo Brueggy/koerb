@@ -81,7 +81,7 @@ private fun sections(results: List<ChainSearchResult>, inBasket: Set<String>, co
         val chainCollapsed = result.chain in collapsed
         add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
         if (hits.isEmpty()) {
-            if (result.error == null) result.chain.rangeNote?.let { add(ResultRow.Note(result.chain, it)) }
+            if (result.error == null) result.chain.rangeNote?.let { add(ResultRow.Note(result.chain, "$it $PHOTO_TIP")) }
             continue
         }
         if (chainCollapsed) {
@@ -194,16 +194,22 @@ private fun OrderChip(order: ResultOrder, onSortBy: (ResultOrder) -> Unit) {
 private val Chain.notFoundText: String get() = if (listsOnlyOffers) "derzeit nicht im Angebot" else "online nicht gefunden"
 
 internal fun notFoundSentence(chain: Chain): String =
-    listOfNotNull(chain.notFoundText.replaceFirstChar(Char::uppercase) + ".", chain.rangeNote).joinToString(" ")
+    listOfNotNull(chain.notFoundText.replaceFirstChar(Char::uppercase) + ".", chain.rangeNote, PHOTO_TIP.takeIf { chain.needsPhotos }).joinToString(" ")
+
+private const val PHOTO_TIP = "Tipp: Preis vom Foto."
 
 /** What to know about a price that you can't simply pay today; null if you can. */
 internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Boolean, today: LocalDate = todayInVienna()): String? = when {
     scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot · Normalpreis vom ${formatDay(scope.named)}" +
-        if (scope.named.daysUntil(today) > NORMAL_PRICE_AGES_AFTER_DAYS) ", kann sich geändert haben" else ""
+        mayHaveChanged(scope.named, today)
+    scope is PriceScope.Seen && available -> scope.source() + mayHaveChanged(scope.day, today)
     available -> null
     chain?.listsOnlyOffers == true -> chain.notFoundText
     else -> "derzeit nicht verfügbar"
 }
+
+private fun mayHaveChanged(day: LocalDate, today: LocalDate): String =
+    if (day.daysUntil(today) > NORMAL_PRICE_AGES_AFTER_DAYS) ", kann sich geändert haben" else ""
 
 /**
  * Of HOFER's last known prices, 71 to 81 % were still right after 90 days and 57 to 71 % after 180 (its products in the
@@ -211,7 +217,7 @@ internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Bool
  */
 private const val NORMAL_PRICE_AGES_AFTER_DAYS = 90
 
-private fun todayInVienna(): LocalDate = Clock.System.todayIn(RefreshPolicy.ZONE)
+internal fun todayInVienna(): LocalDate = Clock.System.todayIn(RefreshPolicy.ZONE)
 
 @Composable
 private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {
@@ -222,6 +228,7 @@ private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {
         hits == 0 -> "· ${result.chain.notFoundText}"
         result.offers.isEmpty() -> "· ${result.chain.notFoundText}, $hits ähnliche"
         result.offers.all { it.isNormalPrice } -> "· ${result.chain.notFoundText}, " + if (hits == 1) "Normalpreis bekannt" else "$hits Normalpreise"
+        result.offers.all { it.isRemembered } -> "· ${result.chain.notFoundText}, " + if (hits == 1) "Preis bekannt" else "$hits Preise bekannt"
         else -> "· $hits Treffer"
     }
     val selected = if (row.selected > 0) " · ${row.selected} im Korb" else ""
@@ -361,6 +368,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                 append("${chain.found.size} von $items Produkten")
                 if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
                 if (chain.atNormalPrice > 0) append(" · ${chain.atNormalPrice} nicht im Angebot, zum Normalpreis")
+                if (chain.fromPhotos > 0) append(" · ${chain.fromPhotos} von deinen Fotos")
                 if (chain.dealTotal < chain.total) append(" · mit allen Mengenaktionen ${chain.dealTotal.format()}")
                 if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
             },
@@ -377,6 +385,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                             offer.product.quantity?.label(),
                             offer.multiBuy?.label(),
                             "nicht im Angebot".takeIf { offer.isNormalPrice },
+                            (offer.scope as? PriceScope.Seen)?.source(),
                             "unsicher".takeIf { !match.certain },
                             "andere Größe".takeIf { match.sameSize == false },
                         ).joinToString(" · "),

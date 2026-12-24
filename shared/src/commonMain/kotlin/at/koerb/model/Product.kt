@@ -40,6 +40,12 @@ data class Offer(
     /** Not on offer now: [price] is the normal price that the shop named earlier. */
     val isNormalPrice: Boolean get() = scope is PriceScope.NormalPrice
 
+    /** Read from the user's photo of a receipt or a shelf label. */
+    val isFromPhoto: Boolean get() = scope is PriceScope.Seen
+
+    /** Not what the shop shows now but an earlier price: [isNormalPrice] or [isFromPhoto]. */
+    val isRemembered: Boolean get() = scope.rememberedFrom != null
+
     /** The normal price that this offer names: "statt € 1,69", or what a single one costs next to a multi-buy deal. */
     val namedNormalPrice: Cents? get() = regularPrice?.takeIf { it > price } ?: price.takeIf { multiBuy != null }
     val unitPrice: UnitPrice? get() = product.quantity?.unitPrice(price)

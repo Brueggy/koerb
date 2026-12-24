@@ -101,7 +101,7 @@ class ScanCompareService(
                     offered
                 } else {
                     // not on offer today, but the shop may have named the normal price
-                    ProductMatcher.rank(matchAgainst, result.normalPrices).firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                    ProductMatcher.rank(matchAgainst, result.rememberedPrices).firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
                         ?.let { it.copy(offer = it.offer.announcing(offered?.offer)) } ?: offered
                 }
                 ChainComparison(

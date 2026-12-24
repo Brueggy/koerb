@@ -26,6 +26,9 @@ import at.koerb.model.Product
 import at.koerb.model.ProductKey
 import at.koerb.model.Quantity
 import at.koerb.model.RegionContext
+import at.koerb.receipt.ConfirmedName
+import at.koerb.receipt.ConfirmedNames
+import at.koerb.receipt.SeenPrice
 import at.koerb.refresh.RefreshPolicy
 import at.koerb.sales.FollowedLine
 import at.koerb.sales.SaleLine
@@ -383,20 +386,28 @@ class KoerbRepository(
         if (named.isNotEmpty()) dao.upsertNormalPrices(named)
     }
 
-    /** Every product once at the normal price that [chain] named last, for products that aren't on offer now. Newest first. */
-    suspend fun normalPrices(chain: Chain): List<Offer> {
+    /**
+     * Every product once at the newest price known from another day, for products that [chain] doesn't show now: the
+     * normal price it named last, or one from the user's photos. Newest first.
+     */
+    suspend fun rememberedPrices(chain: Chain): List<Offer> {
         val seen = HashSet<Any>()
         // a shop can give the same product another number in its next offer
-        return knownNormalPrices(chain).filter { offer -> seen.add(offer.product.gtin?.let(ProductMatcher::normalizeGtin) ?: (offer.product.name to offer.product.quantity)) }
+        return allRememberedPrices(chain).filter { offer -> seen.add(offer.product.gtin?.let(ProductMatcher::normalizeGtin) ?: (offer.product.name to offer.product.quantity)) }
     }
 
-    /** What [product] costs when it isn't on offer, or null if its shop hasn't named that yet. */
-    suspend fun normalPrice(product: Product): Offer? =
-        knownNormalPrices(product.key.chain).firstOrNull { it.product.isSameItemAs(product) }?.copy(product = product.copy(webUrl = null))
+    /** What [product] costs while its shop doesn't show it, or null if that isn't known. */
+    suspend fun rememberedPrice(product: Product): Offer? =
+        allRememberedPrices(product.key.chain).firstOrNull { it.product.isSameItemAs(product) }?.copy(product = product.copy(webUrl = null))
 
-    private suspend fun knownNormalPrices(chain: Chain): List<Offer> {
-        if (chain !in NORMAL_PRICE_CHAINS) return emptyList()
+    private suspend fun allRememberedPrices(chain: Chain): List<Offer> {
         val oldest = clock.now() - FORGET_NORMAL_PRICES
+        val seen = dao.seenPrices(chain.name).filter { it.epochDay >= oldest.toLocalDateTime(RefreshPolicy.ZONE).date.toEpochDays() }.mapNotNull { it.toOffer() }
+        return (seen + knownNormalPrices(chain, oldest)).sortedByDescending { it.scope.rememberedFrom }
+    }
+
+    private suspend fun knownNormalPrices(chain: Chain, oldest: Instant): List<Offer> {
+        if (chain !in NORMAL_PRICE_CHAINS) return emptyList()
         val own = dao.normalPrices(chain.name).filter { it.namedAtEpochMs >= oldest.toEpochMilliseconds() }.map { it.toOffer() }
         val before = pricesFromBefore.filter { offer ->
             val scope = offer.scope
@@ -420,6 +431,52 @@ class KoerbRepository(
         rememberNormalPrices(offers)
         dao.deleteNormalPricesBefore((clock.now() - FORGET_NORMAL_PRICES).toEpochMilliseconds())
         dao.putSetting(SettingEntity(offersReadKey(chain), clock.now().toEpochMilliseconds().toString()))
+    }
+
+    // --- prices from photos of receipts and shelf labels ---
+
+    /**
+     * Keeps [price] and which product its printed name stands for. Returns the price that counts now: the one known before
+     * if that is newer (an old receipt).
+     */
+    suspend fun rememberSeenPrice(price: SeenPrice): Offer {
+        val now = clock.now().toEpochMilliseconds()
+        val key = price.product.key
+        val names = confirmedNames(key.chain).confirm(key.chain, price.printedName, price.articleNumber, key)
+        dao.upsertProduct(price.product.toEntity(now))
+        saveConfirmedNames(key.chain, names)
+        dao.seenPrice(key.asString())?.takeIf { it.epochDay > price.day.toEpochDays() }?.toOffer()?.let { return it }
+        dao.upsertSeenPrice(SeenPriceEntity(key.asString(), key.chain.name, price.price.value, price.day.toEpochDays(), price.onLabel, now))
+        val offer = Offer(price.product, PriceScope.Seen(price.day, price.onLabel), price.price)
+        val latest = dao.latestObservation(key.asString())
+        val outdated = latest != null && (!latest.available || latest.priceScope().rememberedFrom?.let { it <= price.day } == true)
+        if (outdated && dao.basketItem(key.asString()) != null) recordObservation(offer)
+        return offer
+    }
+
+    /** The user says it was another product or a wrong price. */
+    suspend fun forgetSeenPrice(productKey: ProductKey) {
+        val key = productKey.asString()
+        dao.deleteSeenPrice(key)
+        saveConfirmedNames(productKey.chain, ConfirmedNames(confirmedNames(productKey.chain).entries.filter { it.product != productKey }))
+        if (dao.basketItem(key) != null && dao.latestObservation(key)?.priceScope() is PriceScope.Seen) recordUnavailable(key)
+    }
+
+    /** All prices from photos, the one stored last first. */
+    fun observeSeenPrices(): Flow<List<Offer>> = dao.observeSeenPrices().map { prices -> prices.mapNotNull { it.toOffer() } }
+
+    suspend fun confirmedNames(chain: Chain): ConfirmedNames = ConfirmedNames(
+        dao.confirmedNames(chain.name).map { ConfirmedName(chain, it.printedName, it.articleNumber, ProductKey.parse(it.productKey)) },
+    )
+
+    /** The products that [names] stand for. */
+    suspend fun productsOf(names: ConfirmedNames): List<Product> = names.entries.map { it.product.asString() }.distinct().mapNotNull { dao.product(it)?.toProduct() }
+
+    private suspend fun saveConfirmedNames(chain: Chain, names: ConfirmedNames) =
+        dao.replaceConfirmedNames(chain.name, names.entries.map { ConfirmedNameEntity(chain.name, it.name, it.articleNumber, it.product.asString()) })
+
+    private suspend fun SeenPriceEntity.toOffer(): Offer? = dao.product(productKey)?.toProduct()?.let {
+        Offer(it.copy(webUrl = null), PriceScope.Seen(LocalDate.fromEpochDays(epochDay), onLabel), Cents(priceCents))
     }
 
     // --- observations ---
@@ -473,7 +530,7 @@ class KoerbRepository(
         /** Shops whose normal prices Körb only learns from their offers. */
         val NORMAL_PRICE_CHAINS = Chain.entries.filterTo(LinkedHashSet()) { it.listsOnlyOffers }
 
-        /** A normal price that wasn't named again for this long may be wrong by now. */
+        /** A normal price that wasn't named again for this long may be wrong by now, and so may one from a photo. */
         val FORGET_NORMAL_PRICES = 180.days
         private fun offersReadKey(chain: Chain) = "offers_read_${chain.name}"
         private fun offersTriedKey(chain: Chain) = "offers_tried_${chain.name}"

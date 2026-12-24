@@ -141,6 +141,30 @@ data class NormalPriceEntity(
     val namedAtEpochMs: Long,
 )
 
+/**
+ * What a product costs according to the user's photo of a receipt or a shelf label, newest only. The product itself is in
+ * [ProductEntity], also when the shop doesn't list it.
+ */
+@Entity(tableName = "seen_prices")
+data class SeenPriceEntity(
+    @PrimaryKey val productKey: String,
+    val chain: String,
+    val priceCents: Long,
+    /** The receipt's date, or when the label was photographed. */
+    val epochDay: Long,
+    val onLabel: Boolean,
+    val storedAtEpochMs: Long,
+)
+
+/** Which product a shop means by a name on its receipts or labels, as the user said, see [at.koerb.receipt.ConfirmedNames]. */
+@Entity(tableName = "confirmed_names", primaryKeys = ["chain", "printedName", "productKey"])
+data class ConfirmedNameEntity(
+    val chain: String,
+    val printedName: String,
+    val articleNumber: String?,
+    val productKey: String,
+)
+
 @Entity(tableName = "settings")
 data class SettingEntity(
     @PrimaryKey val name: String,
@@ -354,6 +378,36 @@ interface KoerbDao {
     @Query("DELETE FROM normal_prices WHERE namedAtEpochMs < :before")
     suspend fun deleteNormalPricesBefore(before: Long)
 
+    @Upsert
+    suspend fun upsertSeenPrice(price: SeenPriceEntity)
+
+    @Query("SELECT * FROM seen_prices WHERE productKey = :productKey")
+    suspend fun seenPrice(productKey: String): SeenPriceEntity?
+
+    @Query("SELECT * FROM seen_prices WHERE chain = :chain ORDER BY epochDay DESC, storedAtEpochMs DESC, productKey")
+    suspend fun seenPrices(chain: String): List<SeenPriceEntity>
+
+    @Query("SELECT * FROM seen_prices ORDER BY storedAtEpochMs DESC, productKey")
+    fun observeSeenPrices(): Flow<List<SeenPriceEntity>>
+
+    @Query("DELETE FROM seen_prices WHERE productKey = :productKey")
+    suspend fun deleteSeenPrice(productKey: String)
+
+    @Query("SELECT * FROM confirmed_names WHERE chain = :chain ORDER BY printedName, productKey")
+    suspend fun confirmedNames(chain: String): List<ConfirmedNameEntity>
+
+    @Query("DELETE FROM confirmed_names WHERE chain = :chain")
+    suspend fun deleteConfirmedNames(chain: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConfirmedNames(names: List<ConfirmedNameEntity>)
+
+    @Transaction
+    suspend fun replaceConfirmedNames(chain: String, names: List<ConfirmedNameEntity>) {
+        deleteConfirmedNames(chain)
+        if (names.isNotEmpty()) insertConfirmedNames(names)
+    }
+
     @Query("SELECT value FROM settings WHERE name = :name")
     suspend fun setting(name: String): String?
 
@@ -371,14 +425,15 @@ interface KoerbDao {
     entities = [
         ProductEntity::class, PriceObservationEntity::class, BasketItemEntity::class, SettingEntity::class,
         ImportedPriceEntity::class, HistoryImportEntity::class, SaleLineEntity::class, SaleOfferEntity::class,
-        NormalPriceEntity::class,
+        NormalPriceEntity::class, SeenPriceEntity::class, ConfirmedNameEntity::class,
     ],
-    version = 5,
+    version = 6,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // imported_prices, history_imports
         AutoMigration(from = 2, to = 3), // basket_items.count
         AutoMigration(from = 3, to = 4), // sale_lines, sale_offers
         AutoMigration(from = 4, to = 5), // normal_prices
+        AutoMigration(from = 5, to = 6), // seen_prices, confirmed_names
     ],
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)

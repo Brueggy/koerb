@@ -2,6 +2,7 @@ package at.koerb.refresh
 
 import at.koerb.alerts.PriceChangeDetector
 import at.koerb.alerts.PriceEvent
+import at.koerb.compare.SameProduct
 import at.koerb.compare.announcing
 import at.koerb.data.BasketEntry
 import at.koerb.data.KoerbRepository
@@ -9,7 +10,9 @@ import at.koerb.data.priceScope
 import at.koerb.data.toSnapshot
 import at.koerb.model.Chain
 import at.koerb.model.Offer
-import at.koerb.model.PriceScope
+import at.koerb.model.Product
+import at.koerb.model.RegionContext
+import at.koerb.receipt.PhotoProducts
 import at.koerb.sources.ChainSource
 import at.koerb.sources.RefreshResult
 import at.koerb.sources.shopErrorText
@@ -56,7 +59,8 @@ class BasketRefresher(
                 continue
             }
             val results = try {
-                source.refresh(chainEntries.map { it.product }, region)
+                val (own, listed) = chainEntries.map { it.product }.partition { PhotoProducts.isOwnKey(it.key) }
+                (if (listed.isEmpty()) emptyMap() else source.refresh(listed, region)) + own.associate { it.key to findOnline(source, it, region) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -73,10 +77,10 @@ class BasketRefresher(
                         checked++
                         repository.setMissCount(key, 0)
                         repository.rememberNormalPrices(listOf(result.offer))
-                        val normal = if (result.offer.available) null else repository.normalPrice(entry.product)
-                        if (normal != null) {
+                        val before = if (result.offer.available) null else repository.rememberedPrice(entry.product)
+                        if (before != null) {
                             // an offer that starts later: until then the normal price counts
-                            events += becameNormal(entry, normal.announcing(result.offer))
+                            events += backToRemembered(entry, before.announcing(result.offer))
                             continue
                         }
                         val detected = detector.detect(watched, previous, result.offer.toSnapshot())
@@ -93,10 +97,10 @@ class BasketRefresher(
                         checked++
                         val misses = entry.item.missCount + 1
                         repository.setMissCount(key, misses)
-                        val over = misses >= missesBeforeUnavailable || entry.hasNormalPrice
-                        val normal = if (over) repository.normalPrice(entry.product) else null
-                        if (normal != null) {
-                            events += becameNormal(entry, normal)
+                        val over = misses >= missesBeforeUnavailable || entry.hasRememberedPrice
+                        val before = if (over) repository.rememberedPrice(entry.product) else null
+                        if (before != null) {
+                            events += backToRemembered(entry, before)
                         } else {
                             events += detector.detect(watched, previous, current = null, consecutiveMisses = misses)
                             if (misses == missesBeforeUnavailable) repository.recordUnavailable(key)
@@ -112,17 +116,33 @@ class BasketRefresher(
         RefreshReport(events, checked, failed, unsupported)
     }
 
-    private val BasketEntry.hasNormalPrice: Boolean get() = latest?.priceScope() is PriceScope.NormalPrice
+    private val BasketEntry.hasRememberedPrice: Boolean get() = latest?.priceScope()?.rememberedFrom != null
 
-    /** The product isn't on offer (any more), and its shop has named the [normal] price: that's what it costs now. */
-    private suspend fun becameNormal(entry: BasketEntry, normal: Offer): List<PriceEvent> {
+    /**
+     * For a product that the user knows from a photo, the shop has no id. Should it list the product one day, maybe on
+     * offer, it is recognised like in a comparison.
+     */
+    private suspend fun findOnline(source: ChainSource, product: Product, region: RegionContext): RefreshResult {
+        val match = try {
+            SameProduct.find(product, source.search(SameProduct.searchQuery(product), region))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return RefreshResult.Failed(shopErrorText(e))
+        }
+        val same = match?.takeIf { it.certain && it.sameSize != false } ?: return RefreshResult.NotFound
+        return RefreshResult.Found(same.offer.copy(product = same.offer.product.copy(key = product.key)))
+    }
+
+    /** The shop doesn't show the product (any more), but [known] is its normal price or one from a photo: that counts now. */
+    private suspend fun backToRemembered(entry: BasketEntry, known: Offer): List<PriceEvent> {
         val previous = entry.latest?.toSnapshot()
         val events = when (previous?.available) {
             // Körb has only learnt the price of something that was missing: it isn't back
             false -> emptyList()
-            else -> detector.detect(entry.watchedItem(), previous, normal.toSnapshot())
+            else -> detector.detect(entry.watchedItem(), previous, known.toSnapshot())
         }
-        repository.recordObservation(normal)
-        return events.map { if (it is PriceEvent.Rose) it.copy(offerOver = !entry.hasNormalPrice) else it }
+        repository.recordObservation(known)
+        return events.map { if (it is PriceEvent.Rose) it.copy(offerOver = known.isNormalPrice && !entry.hasRememberedPrice) else it }
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
@@ -140,6 +142,10 @@ fun App(container: AppContainer, platform: PlatformActions) {
 
 @Composable
 private fun SearchScreen(container: AppContainer, platform: PlatformActions, onRemove: (productKey: String, name: String) -> Unit) {
+    val photoModel = container.photoModel
+    platform.BackHandler(enabled = photoModel.isOpen, onBack = photoModel::back)
+    if (photoModel.isOpen) return PhotoPricesScreen(container, platform)
+
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val model = container.searchModel
@@ -185,22 +191,31 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
                 enabled = model.canSearch,
             ) { Text("Suchen") }
         }
-        OutlinedButton(
-            onClick = {
-                scope.launch {
-                    val code = platform.scanBarcode() ?: return@launch
-                    model.scanned(code)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            enabled = model.state != SearchState.Loading,
-        ) { Text("📷 Barcode scannen & Preise vergleichen") }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val code = platform.scanBarcode() ?: return@launch
+                        model.scanned(code)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                enabled = model.state != SearchState.Loading,
+            ) { Text("📷 Barcode scannen", textAlign = TextAlign.Center) }
+            OutlinedButton(
+                onClick = photoModel::open,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) { Text("🧾 Preis vom Foto", textAlign = TextAlign.Center) }
+        }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
 
         when (val s = model.state) {
             SearchState.Idle -> Text(
                 "Suche ein Produkt oder scanne einen Barcode. Gesucht wird in allen Ketten deines Bundeslands. " +
-                    "Tippe auf ein Produkt, um seinen Preis in allen Ketten zu vergleichen.",
+                    "Tippe auf ein Produkt, um seinen Preis in allen Ketten zu vergleichen.\n\n" +
+                    "Was HOFER, Lidl und PENNY nur im Geschäft zeigen, kann Körb vom Foto eines Kassenbons oder Preisschilds lesen.",
                 modifier = Modifier.padding(top = 16.dp),
             )
             SearchState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))

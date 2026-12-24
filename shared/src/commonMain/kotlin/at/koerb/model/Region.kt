@@ -65,8 +65,12 @@ enum class Chain(
         get() = when (this) {
             HOFER -> "HOFER zeigt online nicht alles, was es im Geschäft gibt."
             LIDL, PENNY -> "$displayName zeigt online fast nur Aktionen. Im Geschäft gibt es mehr."
+            SUTTERLUETY -> "Sutterlüty zeigt online keine Preise."
             else -> null
         }
+
+    /** Photos of receipts and shelf labels are worth it: prices that are nowhere online. */
+    val needsPhotos: Boolean get() = rangeNote != null
 
     /** The website shows almost only the weekly offers: what it doesn't show just isn't on offer. */
     val listsOnlyOffers: Boolean get() = this == LIDL || this == PENNY
@@ -84,26 +88,48 @@ sealed interface PriceScope {
      */
     data class NormalPrice(val named: LocalDate) : PriceScope
 
+    /**
+     * What the shop's till charged on [day], or with [onLabel] what the label on its shelf said, read from the user's photo.
+     * For what a shop sells but doesn't show online, see [Chain.needsPhotos]. Comes from one store, but these shops ask
+     * the same almost everywhere.
+     */
+    data class Seen(val day: LocalDate, val onLabel: Boolean) : PriceScope
+
+    /** The day a price is from that the shop doesn't show now, null for one that it does. */
+    val rememberedFrom: LocalDate?
+        get() = when (this) {
+            National, is Store -> null
+            is NormalPrice -> named
+            is Seen -> day
+        }
+
     fun asString(): String = when (this) {
         National -> "national"
         is Store -> "store:$storeId"
         is NormalPrice -> "$NORMAL$named"
+        is Seen -> (if (onLabel) LABEL else RECEIPT) + day
     }
 
     fun label(): String = when (this) {
         National, is NormalPrice -> "österreichweit"
         is Store -> "Filiale $storeId"
+        is Seen -> "von deinem Foto"
     }
 
     /** Prices with the same area belong to one price history. */
-    val area: PriceScope get() = if (this is NormalPrice) National else this
+    val area: PriceScope get() = if (rememberedFrom != null) National else this
 
     companion object {
         private const val NORMAL = "normal:"
+        private const val RECEIPT = "receipt:"
+        private const val LABEL = "label:"
+        private fun day(value: String): LocalDate? = runCatching { LocalDate.parse(value.substringAfter(':')) }.getOrNull()
 
         fun parse(value: String): PriceScope = when {
             value.startsWith("store:") -> Store(value.removePrefix("store:"))
-            value.startsWith(NORMAL) -> runCatching { NormalPrice(LocalDate.parse(value.removePrefix(NORMAL))) }.getOrDefault(National)
+            value.startsWith(NORMAL) -> day(value)?.let(::NormalPrice) ?: National
+            value.startsWith(RECEIPT) -> day(value)?.let { Seen(it, onLabel = false) } ?: National
+            value.startsWith(LABEL) -> day(value)?.let { Seen(it, onLabel = true) } ?: National
             else -> National
         }
     }

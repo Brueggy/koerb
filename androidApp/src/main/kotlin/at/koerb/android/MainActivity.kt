@@ -1,12 +1,14 @@
 package at.koerb.android
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.lifecycleScope
@@ -23,6 +25,28 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // Android may throw this activity away while the camera is open. The new one gets the answer here, because nothing about
+    // the photo is kept in memory: its place in the cache is always the same.
+    private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val app = applicationContext
+        if (taken) koerb.photoTaken { PhotoReader.readFromCamera(app) } else PhotoReader.deletePhoto(app)
+    }
+    private val gallery = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val app = applicationContext
+        if (uri != null) koerb.photoTaken { PhotoReader.read(app, uri, takenOn = null) }
+    }
+
+    private fun startPhoto(fromGallery: Boolean): Boolean = try {
+        if (fromGallery) {
+            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        } else {
+            camera.launch(PhotoReader.emptyPhoto(this))
+        }
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // draws behind the system bars and picks dark or light status bar icons to match the theme
         enableEdgeToEdge()
@@ -35,6 +59,7 @@ class MainActivity : ComponentActivity() {
         val platform = object : PlatformActions {
             override fun requestRefresh() = RefreshWork.enqueueNow(this@MainActivity)
             override suspend fun scanBarcode(): String? = BarcodeScanner.scan(this@MainActivity)
+            override fun takePhoto(fromGallery: Boolean): Boolean = startPhoto(fromGallery)
             override fun requestHistoryImport(force: Boolean) {
                 if (force) {
                     HistoryWork.enqueue(this@MainActivity, force = true)

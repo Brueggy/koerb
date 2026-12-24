@@ -78,7 +78,7 @@ class Round3Test {
     }
 
     @Test fun shopsThatListOnlyAPartSaySo() {
-        assertEquals(setOf(Chain.HOFER, Chain.LIDL, Chain.PENNY), Chain.entries.filter { it.rangeNote != null }.toSet())
+        assertEquals(setOf(Chain.HOFER, Chain.LIDL, Chain.PENNY, Chain.SUTTERLUETY), Chain.entries.filter { it.rangeNote != null }.toSet())
     }
 
     @Test fun theOrderStaysAndStartsAtTheTop() = runTest {

@@ -5,18 +5,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import at.koerb.ChainSearchResult
+import at.koerb.Photo
 import at.koerb.compare.BasketComparison
 import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
 import at.koerb.compare.closedAtFirst
 import at.koerb.data.BasketRow
+import at.koerb.data.KoerbRepository
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.Product
+import at.koerb.model.ProductKey
+import at.koerb.receipt.PhotoKind
+import at.koerb.receipt.PhotoLine
+import at.koerb.receipt.PhotoPrices
+import at.koerb.receipt.PhotoReading
+import at.koerb.receipt.ReceiptNameMatcher
+import at.koerb.receipt.Suggestion
 import at.koerb.sales.SalesReport
 import at.koerb.scan.ScanComparison
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.daysUntil
 import kotlin.coroutines.cancellation.CancellationException
 
 // State that must outlive its screen: switching tabs, rotating the phone or leaving the app with the back gesture
@@ -56,6 +68,7 @@ internal class SearchModel(
         private set
 
     private var lastResults: SearchState.Results? = null
+    private var lastQuery = ""
     private var job: Job? = null
 
     val canSearch: Boolean get() = query.isNotBlank() && state != SearchState.Loading
@@ -66,9 +79,11 @@ internal class SearchModel(
     fun submit() {
         if (!canSearch) return
         showAll = emptySet()
+        val asked = query.trim()
         run {
-            SearchState.Results(searchAll(query.trim())).also {
+            SearchState.Results(searchAll(asked)).also {
                 lastResults = it
+                lastQuery = asked
                 collapsed = it.results.closedAtFirst()
                 listState = LazyListState()
             }
@@ -89,6 +104,12 @@ internal class SearchModel(
     fun forgetResults() {
         lastResults = null
         back()
+    }
+
+    /** The same search again, after a price was added. The shops' answers are still at hand, see CachedSource. */
+    fun repeat() {
+        if (lastResults == null || state !is SearchState.Results) return
+        run { SearchState.Results(searchAll(lastQuery)).also { lastResults = it } }
     }
 
     fun toggleCollapsed(chain: Chain) {
@@ -117,6 +138,234 @@ internal class SearchModel(
                 SearchState.Failed(e.message ?: "Fehler")
             }
         }
+    }
+}
+
+/** One price in the photo, and what the user has said about it so far. */
+internal data class PhotoLineState(
+    val line: PhotoLine,
+    /** A sum in the photo proves the price, or the user compared it with the photo. */
+    val priceChecked: Boolean = line.verified,
+    val skipped: Boolean = false,
+    /** "Is it this one?" */
+    val suggestion: Product? = null,
+    val choosing: Boolean = false,
+    val query: String = "",
+    val searching: Boolean = false,
+    val found: List<Product>? = null,
+    val error: String? = null,
+    /** The price that counts for the chosen product from now on. */
+    val remembered: Offer? = null,
+)
+
+/**
+ * "Preis vom Foto": prices from a photographed receipt or shelf label. The user can only confirm or reject what was read,
+ * never type a price: only what the shop itself has printed counts.
+ */
+internal class PhotoPricesModel(
+    private val scope: CoroutineScope,
+    private val today: () -> LocalDate,
+    private val suggest: suspend (Chain, PhotoLine) -> Suggestion?,
+    private val find: suspend (Chain, PhotoLine, String) -> List<Product>,
+    private val remember: suspend (Chain, LocalDate, PhotoKind, PhotoLine, Product?) -> Offer,
+    private val forget: suspend (ProductKey) -> Unit,
+    /** Prices were added or removed, and the user goes back to the search. */
+    private val onChanged: () -> Unit,
+) {
+    var isOpen by mutableStateOf(false)
+        private set
+    var kind by mutableStateOf(PhotoKind.RECEIPT)
+        private set
+
+    /** What the user says. A receipt that names its shop is believed more, see [chain]. */
+    var shop by mutableStateOf<Chain?>(null)
+        private set
+    private var chosenDay by mutableStateOf<LocalDate?>(null)
+    var isReading by mutableStateOf(false)
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    var photo by mutableStateOf<Photo?>(null)
+        private set
+    var reading by mutableStateOf<PhotoReading?>(null)
+        private set
+    var lines by mutableStateOf(emptyList<PhotoLineState>())
+        private set
+    var listState by mutableStateOf(LazyListState())
+        private set
+    private var changed = false
+    private var job: Job? = null
+
+    val chain: Chain? get() = reading?.chain ?: shop
+    val day: LocalDate? get() = reading?.day ?: chosenDay
+    val isTooOld: Boolean get() = day?.let { it.daysUntil(today()) > KoerbRepository.FORGET_NORMAL_PRICES.inWholeDays } == true
+
+    /** Shop and day are known: products can be chosen. */
+    val isReady: Boolean get() = reading != null && chain != null && day != null && !isTooOld
+
+    fun open() {
+        isOpen = true
+    }
+
+    /** Back: first from the photo to the start, then out. */
+    fun back() {
+        if (photo != null || isReading) return clear()
+        isOpen = false
+        message = null
+        if (changed) onChanged()
+        changed = false
+    }
+
+    private fun clear() {
+        job?.cancel()
+        isReading = false
+        photo = null
+        reading = null
+        lines = emptyList()
+        chosenDay = null
+        message = null
+        listState = LazyListState()
+    }
+
+    fun choose(kind: PhotoKind) {
+        this.kind = kind
+        photo?.let(::evaluate)
+    }
+
+    fun choose(shop: Chain) {
+        this.shop = shop
+        photo?.let(::evaluate)
+    }
+
+    fun choose(day: LocalDate) {
+        if (day > today()) return
+        chosenDay = day
+        photo?.let(::evaluate)
+    }
+
+    /** [read]: gets the text out of the photo that was just taken or chosen. */
+    fun photoTaken(read: suspend () -> Photo?) {
+        clear()
+        isOpen = true
+        isReading = true
+        job = scope.launch {
+            val photo = try {
+                read()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            isReading = false
+            if (photo == null) message = "Das Foto konnte nicht gelesen werden. Versuch es bitte noch einmal." else evaluate(photo)
+        }
+    }
+
+    fun failed(text: String) {
+        message = text
+    }
+
+    private fun evaluate(photo: Photo) {
+        job?.cancel()
+        this.photo = photo
+        val read = PhotoPrices.read(kind, photo.text, shop, today(), photo.takenOn)
+        reading = read
+        lines = read?.lines.orEmpty().map { PhotoLineState(it, query = ReceiptNameMatcher.searchWords(it.printedName, mayBeCut = kind == PhotoKind.RECEIPT)) }
+        message = if (read != null) null else when (kind) {
+            PhotoKind.RECEIPT -> "Auf dem Foto habe ich keine Preise mit Produktnamen gefunden. Leg den Kassenbon flach hin, sorg für gutes Licht und fotografiere ihn ganz. Lange Bons gehen auch in Teilen."
+            PhotoKind.LABEL -> "Auf dem Foto habe ich keinen Preis gefunden. Fotografiere ein einzelnes Preisschild gerade von vorne und so nah, dass es das Bild füllt."
+        }
+        suggestProducts()
+    }
+
+    private fun suggestProducts() {
+        val shop = chain
+        val on = day
+        if (!isReady || shop == null || on == null) return
+        job = scope.launch {
+            lines.indices.forEach { i ->
+                val state = lines.getOrNull(i) ?: return@launch
+                val suggestion = attempt { suggest(shop, state.line) } ?: return@forEach
+                change(i) { it.copy(suggestion = suggestion.product) }
+                // confirmed with an earlier photo, and the price is certain: nothing left to ask
+                if (suggestion.confirmed && state.line.verified) keep(i, suggestion.product)
+            }
+        }
+    }
+
+    /** The user compared the price with the photo. */
+    fun confirmPrice(index: Int) = change(index) { it.copy(priceChecked = true) }
+
+    fun skip(index: Int) = change(index) { it.copy(skipped = true, choosing = false) }
+
+    fun unskip(index: Int) = change(index) { it.copy(skipped = false) }
+
+    /** Opens the choice of a product, and looks for it at the shops. */
+    fun chooseProduct(index: Int) {
+        change(index) { it.copy(choosing = true) }
+        if (lines.getOrNull(index)?.found == null) search(index)
+    }
+
+    fun setQuery(index: Int, query: String) = change(index) { it.copy(query = query) }
+
+    fun search(index: Int) {
+        val shop = chain ?: return
+        val state = lines.getOrNull(index) ?: return
+        val query = state.query.trim()
+        if (query.isEmpty() || state.searching) return
+        change(index) { it.copy(searching = true, error = null) }
+        val asked = photo
+        scope.launch {
+            val result = runCatching { find(shop, state.line, query) }
+            (result.exceptionOrNull() as? CancellationException)?.let { throw it }
+            if (photo !== asked) return@launch
+            change(index) { it.copy(searching = false, found = result.getOrNull() ?: it.found, error = result.exceptionOrNull()?.let { e -> e.message ?: "Fehler" }) }
+        }
+    }
+
+    /** [product] null: none fits, take the printed name. */
+    fun choose(index: Int, product: Product?) {
+        val asked = photo
+        scope.launch { if (photo === asked) keep(index, product) }
+    }
+
+    private suspend fun keep(index: Int, product: Product?) {
+        val shop = chain ?: return
+        val on = day ?: return
+        val state = lines.getOrNull(index)?.takeIf { it.priceChecked && isReady } ?: return
+        val offer = attempt { remember(shop, on, kind, state.line, product) }
+        if (offer != null) changed = true
+        change(index) { if (offer == null) it.copy(error = "Der Preis konnte nicht gespeichert werden.") else it.copy(remembered = offer, choosing = false, skipped = false, error = null) }
+    }
+
+    /** Wrong product after all. */
+    fun undo(index: Int) {
+        val offer = lines.getOrNull(index)?.remembered ?: return
+        scope.launch {
+            attempt { forget(offer.product.key) }
+            changed = true
+            change(index) { it.copy(remembered = null, suggestion = null) }
+        }
+    }
+
+    /** From the list of all prices that came from photos. */
+    fun delete(productKey: ProductKey) {
+        scope.launch {
+            attempt { forget(productKey) }
+            changed = true
+        }
+    }
+
+    private fun change(index: Int, update: (PhotoLineState) -> PhotoLineState) {
+        lines = lines.mapIndexed { i, state -> if (i == index) update(state) else state }
+    }
+
+    private suspend fun <T> attempt(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 }
 
