@@ -35,7 +35,8 @@ import kotlin.time.Clock
 
 /**
  * Recognises the text of a photographed receipt or shelf label on the phone (ML Kit). The camera app writes the photo to
- * Körb's cache; it is deleted as soon as it has been read. Nothing is sent anywhere.
+ * Körb's cache; it is deleted as soon as it has been read. The photo and its text stay
+ * on the phone; ML Kit itself reports usage and performance to Google, without them.
  *
  * Not tried on a phone yet (24.12.2026): the parsing was measured with text recognised on a Mac.
  */

@@ -117,6 +117,35 @@ class PhotoPricesTest {
         assertNull(PhotoPrices.read(PhotoKind.RECEIPT, PhotoText(emptyList()), null, today, null))
     }
 
+    /** Receipts from abroad look the same up to the tax lines. Made up, like all receipts here. */
+    @Test fun onlyPricesFromAustria() {
+        fun photo(vararg lines: String, code: String? = null) = PhotoText(
+            lines.flatMapIndexed { i, line ->
+                val (name, price) = line.split("|").map { it.trim() }.let { it[0] to it.getOrNull(1) }
+                listOfNotNull(piece(name, 50f, 50f + name.length * 20f, 100f + i * 50f, 30f), price?.let { piece(it, 800f, 950f, 100f + i * 50f, 30f) })
+            },
+            listOfNotNull(code),
+        )
+        fun read(photo: PhotoText, kind: PhotoKind = PhotoKind.RECEIPT) = PhotoPrices.read(kind, photo, Chain.LIDL, today, today)
+        val goods = arrayOf("Eisbergsalat | 0,89 A", "Zitronen | 0,39 A", "Lidl Plus Rabatt | -0,10", "zu zahlen | 1,18")
+
+        assertNotNull(read(photo(*goods))) // nothing says where
+        assertNotNull(read(photo("Lidl Österreich GmbH", *goods, "A 10% | 0,11")))
+        listOf(
+            photo(*goods, "A 7 % | 0,08"), photo(*goods, "A 7,0% 1,10 | 0,08"), photo(*goods, "UST-ID-NR: DE123456789"), photo(*goods, "TSE-Transaktion: 12345"),
+            photo(*goods, code = "V0;12345;Kassenbeleg-V1;Beleg^1.18"), photo("CHF", *goods), photo(*goods, "DDV 22%"), photo(*goods, "P.IVA 01234567890"),
+        ).forEach { assertNull(read(it), it.toString()) }
+
+        // Austrian after all: its own tax number or code, the special rate of 19 %, or 10 % misread
+        assertNotNull(read(photo("ATU 37893801", *goods, "A 7 % | 0,08")))
+        assertNotNull(read(photo(*goods, "A 7 % | 0,08", code = "_R1-AT3_K1_77_2026-12-22T15:56:43_0,00_1,18_0,00_0,00_0,00_abc=_1a2b_def=_ghi=")))
+        assertNotNull(read(photo(*goods, "A 19 % | 0,19")))
+
+        val label = arrayOf(piece("Vegane Butter", 610f, 1440f, 1830f, 120f), piece("1.99", 1600f, 2300f, 2200f, 300f))
+        assertNotNull(read(PhotoText(label.toList()), PhotoKind.LABEL))
+        assertNull(read(PhotoText(label.toList() + piece("CHF", 1500f, 1590f, 2200f, 90f)), PhotoKind.LABEL))
+    }
+
     @Test fun aLabelKeepsTheNormalPriceUnverified() {
         val label = PhotoText(
             listOf(
@@ -302,6 +331,19 @@ class PhotoPricesTest {
         assertEquals(Cents(169), model.lines[0].remembered?.price)
         model.skip(1)
         assertTrue(model.lines[1].skipped)
+    }
+
+    @Test fun aReceiptFromAbroadIsRefusedWithAReason() = runTest {
+        val model = model()
+        val german = hofer().fragments.filter { "HOFER" !in it.text && "ATU" !in it.text } + piece("TSE-Signatur", 50f, 300f, 5000f, 30f)
+        model.photoTaken { photo(PhotoText(german)) }
+        runCurrent()
+        assertNull(model.reading)
+        assertTrue(model.lines.isEmpty())
+        assertTrue("nicht aus Österreich" in model.message.orEmpty())
+        model.choose(Chain.LIDL) // saying the shop doesn't help
+        runCurrent()
+        assertNull(model.reading)
     }
 
     @Test fun whatThePhotoDoesNotSayTheUserDoes() = runTest {

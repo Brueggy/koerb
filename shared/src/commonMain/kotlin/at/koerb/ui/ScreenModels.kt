@@ -20,6 +20,7 @@ import at.koerb.receipt.PhotoKind
 import at.koerb.receipt.PhotoLine
 import at.koerb.receipt.PhotoPrices
 import at.koerb.receipt.PhotoReading
+import at.koerb.receipt.ReceiptCountry
 import at.koerb.receipt.ReceiptNameMatcher
 import at.koerb.receipt.Suggestion
 import at.koerb.sales.SalesReport
@@ -271,9 +272,10 @@ internal class PhotoPricesModel(
         val read = PhotoPrices.read(kind, photo.text, shop, today(), photo.takenOn)
         reading = read
         lines = read?.lines.orEmpty().map { PhotoLineState(it, query = ReceiptNameMatcher.searchWords(it.printedName, mayBeCut = kind == PhotoKind.RECEIPT)) }
-        message = if (read != null) null else when (kind) {
-            PhotoKind.RECEIPT -> "Auf dem Foto habe ich keine Preise mit Produktnamen gefunden. Leg den Kassenbon flach hin, sorg für gutes Licht und fotografiere ihn ganz. Lange Bons gehen auch in Teilen."
-            PhotoKind.LABEL -> "Auf dem Foto habe ich keinen Preis gefunden. Fotografiere ein einzelnes Preisschild gerade von vorne und so nah, dass es das Bild füllt."
+        message = if (read != null) null else when {
+            ReceiptCountry.isForeign(kind, photo.text) -> "Das ist offenbar nicht aus Österreich. In anderen Ländern gelten andere Preise, deshalb merkt sich Körb nur österreichische."
+            kind == PhotoKind.RECEIPT -> "Auf dem Foto habe ich keine Preise mit Produktnamen gefunden. Leg den Kassenbon flach hin, sorg für gutes Licht und fotografiere ihn ganz. Lange Bons gehen auch in Teilen."
+            else -> "Auf dem Foto habe ich keinen Preis gefunden. Fotografiere ein einzelnes Preisschild gerade von vorne und so nah, dass es das Bild füllt."
         }
         suggestProducts()
     }

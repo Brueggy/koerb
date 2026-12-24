@@ -45,12 +45,13 @@ data class PhotoReading(
 /** Turns the text of a photo into prices. Pure. */
 object PhotoPrices {
     /**
-     * null when there is no price in it. [shop] is what the user says; a receipt that names its shop is believed more.
+     * null when there is no price in it, or none from Austria ([ReceiptCountry]). [shop] is what the user says; a receipt that names its shop is believed more.
      * [takenOn]: when the photo was taken, for shelf labels.
      */
-    fun read(kind: PhotoKind, photo: PhotoText, shop: Chain?, today: LocalDate, takenOn: LocalDate?): PhotoReading? = when (kind) {
-        PhotoKind.RECEIPT -> readReceipt(photo, shop, today)
-        PhotoKind.LABEL -> ShelfLabelParser.parse(photo.fragments)?.let { label ->
+    fun read(kind: PhotoKind, photo: PhotoText, shop: Chain?, today: LocalDate, takenOn: LocalDate?): PhotoReading? = when {
+        ReceiptCountry.isForeign(kind, photo) -> null
+        kind == PhotoKind.RECEIPT -> readReceipt(photo, shop, today)
+        else -> ShelfLabelParser.parse(photo.fragments)?.let { label ->
             val line = PhotoLine(
                 printedName = label.lines.joinToString(" "),
                 articleNumber = label.articleNumber,

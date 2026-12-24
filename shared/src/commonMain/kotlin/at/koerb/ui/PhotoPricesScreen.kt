@@ -98,7 +98,7 @@ private fun Start(model: PhotoPricesModel, platform: PlatformActions, shops: Lis
             Text(
                 "Manche Preise stehen nirgends im Internet, vor allem bei ${shops.map { it.displayName }.let { it.dropLast(1).joinToString() + " und " + it.last() }}. Fotografiere den " +
                     "Kassenbon oder das Preisschild, dann merkt sich Körb den echten Preis. Das Foto wird nur auf deinem Handy gelesen, " +
-                    "nicht verschickt und nicht gespeichert.",
+                    "nicht verschickt und nicht gespeichert. Es zählen nur Preise aus Österreich.",
                 modifier = Modifier.padding(top = 4.dp),
             )
         }

@@ -28,6 +28,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - Keep business logic in `shared/commonMain` and pure, so it can be unit-tested. Platform code only schedules, notifies and scans.
 - Prices are `Cents` (Long). Never use floating point for money.
 - Only prices a shop itself has named: none typed in, none estimated. A price from a photo can only be confirmed or rejected.
+- Only prices from Austria, never from another country's shops, sites or receipts, not even as a hint: Austria is more expensive.
 - Chain adapters parse defensively with the JSON helpers in `sources/Http.kt`. Every adapter gets a fixture test. Replace guessed fixtures with captured live JSON when you verify an endpoint.
 - Be polite to the shops: honest User-Agent, `PoliteGate` (≥1 s between requests per chain), `CachedSource` around every adapter (reuses searches for 10 minutes, pauses after 401/403/429), and fetch only what's needed. Pictures go through `createImageClient` only.
 - State that must survive a tab change, rotation or the back gesture belongs in `ui/ScreenModels.kt`, not in `remember`.
