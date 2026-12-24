@@ -69,6 +69,7 @@ object QuantityParser {
         "packung" to (BaseUnit.PIECE to 1.0),
         "pa" to (BaseUnit.PIECE to 1.0),
         "beutel" to (BaseUnit.PIECE to 1.0),
+        "teebeutel" to (BaseUnit.PIECE to 1.0),
         "bund" to (BaseUnit.PIECE to 1.0),
         "fl" to (BaseUnit.PIECE to 1.0),
         "portion" to (BaseUnit.PIECE to 1.0),
@@ -76,6 +77,7 @@ object QuantityParser {
         "rollen" to (BaseUnit.PIECE to 1.0),
         "blatt" to (BaseUnit.PIECE to 1.0),
         "wg" to (BaseUnit.PIECE to 1.0),
+        "wl" to (BaseUnit.PIECE to 1.0),
         "waschgang" to (BaseUnit.PIECE to 1.0),
         "waschgänge" to (BaseUnit.PIECE to 1.0),
     )
@@ -104,10 +106,10 @@ object QuantityParser {
         return null
     }
 
-    /** Builds a quantity from an amount and a raw unit string as delivered by an API ("kg", "Stk", ...). */
+    /** Builds a quantity from an amount and a raw unit string as delivered by an API ("kg", "Stk", ...). dm rounds a lipstick to "0 kg". */
     fun of(amount: Double, rawUnit: String): Quantity? {
         val (unit, factor) = units[rawUnit.trim().trimEnd('.').lowercase()] ?: return null
-        return Quantity(amount * factor, unit)
+        return Quantity(amount * factor, unit).takeIf { it.amount > 0.0 }
     }
 
     private fun String.toNumber(): Double? = replace(',', '.').toDoubleOrNull()

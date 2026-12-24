@@ -1,5 +1,7 @@
 package at.koerb.model
 
+import kotlinx.datetime.LocalDate
+
 /** Identifies a product within one chain. Persisted as "BILLA:00-123456". */
 data class ProductKey(val chain: Chain, val chainProductId: String) {
     fun asString(): String = "${chain.name}:$chainProductId"
@@ -21,6 +23,11 @@ data class Product(
     val gtin: String? = null,
     val imageUrl: String? = null,
     val webUrl: String? = null,
+    /**
+     * More words to find it by in a search, never shown: HOFER's category ("Käse und Aufstriche" for "MILSANI Gouda") or
+     * MPREIS's second name. Not stored.
+     */
+    val keywords: String? = null,
 )
 
 /** A product's price at one point in time, as a chain reports it. */
@@ -34,6 +41,10 @@ data class Offer(
     /** Promotion text as shown by the chain, including conditional offers. */
     val promoText: String? = null,
     val available: Boolean = true,
+    /** The last day of the offer, where the shop says so. */
+    val validUntil: LocalDate? = null,
+    /** The shop itself calls [price] the normal one, next to a lower price for customers with its card or app. */
+    val isUsualPrice: Boolean = false,
 ) {
     val isPromo: Boolean get() = regularPrice != null && regularPrice > price
 
@@ -47,7 +58,11 @@ data class Offer(
     val isRemembered: Boolean get() = scope.rememberedFrom != null
 
     /** The normal price that this offer names: "statt € 1,69", or what a single one costs next to a multi-buy deal. */
-    val namedNormalPrice: Cents? get() = regularPrice?.takeIf { it > price } ?: price.takeIf { multiBuy != null }
+    val namedNormalPrice: Cents?
+        get() = regularPrice?.takeIf { it > price } ?: price.takeIf { isUsualPrice || multiBuy?.singlePriceUnknown == false }
+
+    /** What is left of the offer when it has ended: the normal price it named, or nothing. */
+    fun over(today: LocalDate): Offer? = namedNormalPrice?.let { Offer(product.copy(webUrl = null), PriceScope.NormalPrice(today), it) }
     val unitPrice: UnitPrice? get() = product.quantity?.unitPrice(price)
 
     /** A multi-buy deal ("1+1", "ab 2 Stk je € 2,49") found in [promoText]. */

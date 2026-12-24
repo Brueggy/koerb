@@ -19,14 +19,15 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 
 ## Layout
 
-- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `sales/` (followed brands and stores), `scan/`, `ui/` (Compose Multiplatform).
-- `androidApp/` (`at.koerb.android`): Activity, the 07:15 alarm → WorkManager → notification, and the barcode scanner (Google code scanner).
+- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `sales/` (followed brands and stores), `scan/`, `receipt/` (prices from photos), `ui/` (Compose Multiplatform).
+- `androidApp/` (`at.koerb.android`): Activity, the 07:15 alarm → WorkManager → notification, the barcode scanner (Google code scanner) and `PhotoReader` (camera, ML Kit text recognition).
 - Stack: AGP 9 with the `com.android.kotlin.multiplatform.library` plugin (`kotlin { android { } }`, not `androidTarget`). The app module uses AGP's built-in Kotlin, so don't add `kotlin-android`.
 
 ## Rules
 
 - Keep business logic in `shared/commonMain` and pure, so it can be unit-tested. Platform code only schedules, notifies and scans.
 - Prices are `Cents` (Long). Never use floating point for money.
+- Only prices a shop itself has named: none typed in, none estimated. A price from a photo can only be confirmed or rejected.
 - Chain adapters parse defensively with the JSON helpers in `sources/Http.kt`. Every adapter gets a fixture test. Replace guessed fixtures with captured live JSON when you verify an endpoint.
 - Be polite to the shops: honest User-Agent, `PoliteGate` (≥1 s between requests per chain), `CachedSource` around every adapter (reuses searches for 10 minutes, pauses after 401/403/429), and fetch only what's needed. Pictures go through `createImageClient` only.
 - State that must survive a tab change, rotation or the back gesture belongs in `ui/ScreenModels.kt`, not in `remember`.

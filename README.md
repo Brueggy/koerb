@@ -13,6 +13,7 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Multi-buy deals** (1+1, 2+1, 2+2, "ab 2 Stk. je …", "2 um € 3") count as a price per item in every comparison, next to the single price.
 - **Cheapest shop for the basket:** compares the whole basket in every chain, in the quantities you want, and names the cheapest one that has everything. Multi-buy deals count as soon as your quantity reaches them; if buying more would be cheaper, Körb says so. Ties, unsure matches and incomplete baskets are said as such.
 - **Barcode scan:** scan a product with the camera and compare its price at every chain (via [Open Food Facts](https://world.openfoodfacts.org)). No camera permission is needed, because Google's code scanner only hands the app the number.
+- **Prices from a photo:** HOFER, Lidl and PENNY don't show everything they sell online. Take a photo of the receipt or the shelf label and Körb reads the real price from it, on the phone; the photo isn't sent anywhere and is deleted after reading. Körb checks the lines against the receipt's total and asks you when they don't add up. New, not yet tried on a phone.
 - **Korb (basket):** products you want to watch. Prices are checked daily at 07:15 (Vienna time) or on the first app open of the day. With products from several shops, chips filter the basket by shop, including its total and price history. Each product has a quantity, and removing one can be undone.
 - **Price alarm:** "tell me when it costs at most € 1,49", per product, counting multi-buy deals by their price per item.
 - **Sales of a brand:** the tab "Aktionen" follows a shop's own lines (BILLA Bio, Ja! Natürlich, SPAR Natur*pur, S-BUDGET, Zurück zum Ursprung, …) or any other brand you type in. Once a day Körb goes through the brand's products, lists everything on sale with the biggest reduction first, and tells you what is new.
@@ -23,17 +24,18 @@ Körb is an Android app (iPhone later) that tracks supermarket prices in Austria
 - **Older history:** prices from before an item was added come from the public [Heisse Preise](https://heisse-preise.io) archive. It is downloaded on the phone, only on Wi-Fi and at most once a day, and only the basket's history is kept. It goes back to 2017 for Billa and Spar, plus older data for dm, Hofer and MPreis. Lidl and Penny have no archive, so their history starts when the item goes into the basket.
 - **Bundesland filter:** chains without stores in your Bundesland are hidden; Billa can use a specific store's prices.
 
-## Shop connections (as of 23 Dec 2026)
+## Shop connections (as of 24 Dec 2026)
 
 | Chain | State |
 |---|---|
 | BILLA | ✅ works (search and product data checked against live responses) |
 | SPAR | ✅ works again via the search API behind the SPAR app (checked against live responses) |
-| HOFER | ✅ works via the product search behind hofer.at, which doesn't list everything the stores sell (Monster, for example); upcoming Aktionsartikel show as "ab …" |
-| PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers. Körb remembers the normal prices they name, as for Lidl |
+| HOFER | ✅ works via the product search behind hofer.at, which doesn't list everything the stores sell (Monster, for example): the rest only comes from photos of receipts or shelf labels. Upcoming Aktionsartikel show as "ab …" |
+| PENNY | ✅ works (same shop API as Billa), but penny.at lists only about 450 products, mostly weekly offers. Körb remembers the normal prices they name, as for Lidl (256 are built in) |
 | MPREIS | ✅ works, with barcodes; prices come from one reference store for now |
 | dm | ✅ works, with barcodes, so scanned drugstore items match exactly |
-| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range. Körb remembers the normal prices those offers name (45 earlier ones are built in) and shows them, with their date, as "derzeit nicht im Angebot" |
+| Sutterlüty (Vorarlberg) | ❌ shows no prices online |
+| Lidl | ⚠️ works, but lidl.at lists only its weekly offers, not the regular range. Körb remembers the normal prices those offers name (77 earlier ones are built in) and shows them, with their date, as "derzeit nicht im Angebot" |
 
 ## Build
 
@@ -48,7 +50,7 @@ Code layout and conventions are in [CLAUDE.md](CLAUDE.md). The plan, decisions, 
 
 ## Stack
 
-Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime, WorkManager, Google code scanner.
+Kotlin Multiplatform, Compose Multiplatform, Ktor, Room (KMP), kotlinx-datetime, WorkManager, Google code scanner, ML Kit text recognition (on the phone).
 
 ## Notes
 

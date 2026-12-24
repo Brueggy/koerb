@@ -26,6 +26,8 @@ internal class ProductName private constructor(
     val edition: String?,
     /** Several kinds at one price ("versch. Sorten"). */
     val severalKinds: Boolean,
+    /** "7+" or "+1" of cat food. */
+    val age: Int? = null,
 ) {
     val isOnlyBrand: Boolean get() = brand.isNotEmpty() && core(brand).isEmpty() && diet.isEmpty()
 
@@ -59,6 +61,13 @@ internal class ProductName private constructor(
             "sorten", "sorte", "versch", "verschiedene", "div", "diverse",
         )
 
+        /** What kind of thing it is, which some shops add and others leave out: "Vöslauer Mineralwasser mild", "Vöslauer Mild". */
+        val KINDS = setOf(
+            "mineralwasser", "katzennahrung", "hundenahrung", "katzentrockennahrung", "katzensnack", "hundesnack", "sekt", "pizza", "loskaffee",
+            "cerealien", "fruchtaufstrich", "konfiture", "fruchtsirup", "likor", "vermouth", "aperitif", "erntefrisch", "spezialitaten",
+            "portionen", "minuten", "backrohr", "scheiben", "msc", "kartoffelchips", "dessertjoghurt", "lufterfrischer", "zahncreme", "zahnpasta",
+        )
+
         private val SEVERAL = setOf("sorten", "versch", "verschiedene", "div", "diverse")
 
         /** The same thing in other words, all already normalised. */
@@ -85,6 +94,7 @@ internal class ProductName private constructor(
          * other names: addresses keep old names, the one of "Mezzo Mix zero" says "orange".
          */
         fun completed(brand: String?, title: String?, address: String): String {
+            if (brand != null && title == null) return spelledOut(brand, address)
             val said = Words.meaningful(title.orEmpty())
             val onlyKind = said.any { it in Words.generic } && said.all { it in Words.generic || it in DIET }
             val known = Words.all("${brand.orEmpty()} ${title.orEmpty()}").joinToString("")
@@ -95,8 +105,40 @@ internal class ProductName private constructor(
             return (listOfNotNull(brand) + telling.map { it.replaceFirstChar(Char::uppercase) } + listOfNotNull(title)).joinToString(" ")
         }
 
+        private val NAME_PART = Regex("""\p{Lu}?\p{Ll}+|\p{Lu}+(?!\p{Ll})""")
+
+        /**
+         * SPAR's till names: "Niem.  Schwedenbomben 6 Stk" with the address "niemetz-schwedenbomben-6er-6-stueck" -> "Niemetz
+         * Schwedenbomben 6 Stk", and just "Schärdinger" with "schaerdinger-bergbaron-in-scheiben" gets the rest of it.
+         */
+        private fun spelledOut(name: String, address: String): String {
+            val words = address.split('-').filter { it.length >= 3 && it.none(Char::isDigit) }.distinct()
+                .filter { word -> Words.meaningful(word).let { it.isNotEmpty() && it.none { w -> w in Words.generic || w in NEUTRAL || w in SIZES } } }
+            var result = name
+            val missing = words.filter { word ->
+                val folded = Words.normalize(word)
+                if (folded in Words.all(result).joinToString("")) return@filter false
+                val short = NAME_PART.findAll(result).firstOrNull { part ->
+                    val said = Words.normalize(part.value)
+                    said.length >= 3 && said.length < folded.length && folded.startsWith(said)
+                } ?: return@filter true
+                val after = result.drop(short.range.last + 1).removePrefix(".")
+                val space = if (after.isEmpty() || after.first().isWhitespace()) "" else " "
+                result = result.take(short.range.first) + withUmlauts(word) + space + after
+                false
+            }
+            return (listOf(result) + missing.take(MAX_ADDED_WORDS).map(::withUmlauts)).joinToString(" ")
+        }
+
+        private val SIZES = setOf("stuck", "stk", "gramm", "gross", "klein", "verp", "lose", "gelegt", "spar", "per")
+        private const val MAX_ADDED_WORDS = 3
+
+        private fun withUmlauts(word: String): String = word.replace("ae", "ä").replace("oe", "ö").replace(Regex("(?<![aeq])ue"), "ü")
+            .replaceFirstChar(Char::uppercase)
+
         private val NUMBER = Regex("""(?:\bn[ro]?\s*[.°º]*\s*|#\s*)(\d{1,3})\b""")
         private val PERCENT = Regex("""(\d{1,2}(?:[.,]\d)?)\s*%""")
+        private val AGE = Regex("""(?<![\d,.+])(?:(\d{1,2})\+|\+(\d{1,2}))(?![\d+])""")
         private val EDITION = Regex("""\b(\p{L}+) edition\b""")
         private val SPACES = Regex("""\s+""")
 
@@ -119,6 +161,7 @@ internal class ProductName private constructor(
                 percent = PERCENT.findAll(text).toList().singleOrNull()?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull(),
                 edition = EDITION.find(flat)?.groupValues?.get(1),
                 severalKinds = all.any { it in SEVERAL },
+                age = AGE.find(lower)?.let { m -> m.groupValues[1].ifEmpty { m.groupValues[2] }.toInt() },
             )
         }
 
@@ -138,6 +181,7 @@ internal class ProductName private constructor(
     /** "N°5" is not "N°3", and milk with 3,5 % fat not the one with 0,5 %. */
     fun contradicts(other: ProductName): Boolean =
         (number != null && other.number != null && number != other.number) ||
+            (age != null && other.age != null && age != other.age) ||
             (percent != null && other.percent != null && abs(percent - other.percent) > MAX_PERCENT_DIFFERENCE)
 }
 

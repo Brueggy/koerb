@@ -121,13 +121,30 @@ class MpreisSource(
         val quantity: Quantity?,
         val gtin: String?,
         val imageUrl: String?,
+        /** What `price.base` is for: 1 kg or 1 l. */
+        val basis: Quantity? = null,
+        /** The shop's second name, with other words for the same thing: "TM BB Vollmilch 3,5% ESL Pfandfl.". */
+        val description: String? = null,
     ) {
         fun toOffer(price: MpreisPrice): Offer = price.toOffer(
-            Product(ProductKey(Chain.MPREIS, id), name, brand, quantity, gtin, imageUrl, webUrl = null),
+            Product(ProductKey(Chain.MPREIS, id), name, brand, sizeFor(price), gtin, imageUrl, webUrl = null, keywords = description),
         )
+
+        /**
+         * Meat sold by weight has the size of a usual pack ("250g"), but the price of a kilo; then price and base price
+         * are the same. A size that is far off is a typing error ("1000000ml"). Smaller differences are left alone: a base
+         * price can be for the drained weight.
+         */
+        private fun sizeFor(price: MpreisPrice): Quantity? {
+            val size = quantity ?: return null
+            val paid = basis?.takeIf { it.unit == size.unit }?.let { it.copy(amount = it.amount * (price.basisCount ?: return size)) } ?: return size
+            val factor = size.amount / paid.amount
+            return if (price.basisCount == 1.0 || factor > TYPING_ERROR || factor < 1 / TYPING_ERROR) paid else size
+        }
     }
 
-    data class MpreisPrice(val price: Cents, val regularPrice: Cents?, val promoText: String?) {
+    /** [basisCount]: so many kilos or litres [price] pays for, by the shop's own base price. */
+    data class MpreisPrice(val price: Cents, val regularPrice: Cents?, val promoText: String?, val basisCount: Double? = null) {
         fun toOffer(product: Product) = Offer(product, PriceScope.National, price, regularPrice, promoText)
     }
 
@@ -139,6 +156,8 @@ class MpreisSource(
         const val MARKET_ID = "8450"
         private const val PRICE_BATCH = 50
         private const val MAX_PER_PAGE = 250
+
+        private const val TYPING_ERROR = 20.0
 
         private const val STORE_PRICES = "product_store_data"
         private const val ON_SALE = "$$STORE_PRICES(storeId:=$MARKET_ID && sitePrice.effective:>0 && " +
@@ -208,7 +227,9 @@ class MpreisSource(
             val gtin = (doc.string("mixins", "markantAttributes", "data", "gtin")
                 ?: doc.at("mixins", "mpreisAttributes", "gtins").arr()?.firstOrNull()?.obj()?.string("gtin"))
                 ?.let(::gtin13)
-            return MpreisHit(id, name, brand, quantity, gtin, doc.string("image"))
+            val basis = doc.string("prices", "base", "unit", "code")
+                ?.let { QuantityParser.of(doc.double("prices", "base", "unit", "quantity") ?: 1.0, it) }?.takeIf { it.amount > 0 }
+            return MpreisHit(id, name, brand, quantity, gtin, doc.string("image"), basis, doc.string("description")?.trim()?.takeIf { it != title })
         }
 
         fun parsePrices(body: String): Map<String, MpreisPrice> {
@@ -222,6 +243,11 @@ class MpreisSource(
 
         fun parsePrice(element: JsonElement?): MpreisPrice? {
             val price = element.obj() ?: return null
+            val base = price.double("base")?.takeIf { it > 0.0 }
+            return readPrice(price)?.copy(basisCount = base?.let { b -> price.double("effective")?.takeIf { it > 0.0 }?.let { it / b } })
+        }
+
+        private fun readPrice(price: JsonObject): MpreisPrice? {
             val effective = price.double("effective")?.takeIf { it > 0.0 }?.let(Cents::ofEuros)
             val original = price.double("original")?.takeIf { it > 0.0 }?.let(Cents::ofEuros)
             val label = price.string("promotionType")?.trim()

@@ -3,6 +3,7 @@ package at.koerb.sources
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.PriceScope
+import at.koerb.model.Product
 import at.koerb.model.RegionContext
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -41,6 +42,9 @@ class PennySource(
         val body = load(query, page, PAGE_SIZE)
         return SearchPage.of(parseProductsResponse(body, today()), intIn(body, "total"), page, PAGE_SIZE)
     }
+
+    override fun refreshQueries(product: Product): List<String> =
+        listOf(product.name, product.name.removePrefix("${product.brand} ")).distinct()
 
     override val hasSalesList: Boolean get() = true
 

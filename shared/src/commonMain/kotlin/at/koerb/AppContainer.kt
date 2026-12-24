@@ -185,9 +185,11 @@ class SearchService(
         return eachChain { source, region ->
             val hits = source.search(query, region)
             val broader = terms.broader(source.chain)
-            val shown = (if (hits.isEmpty() && broader != null) source.search(broader, region) else hits).distinctBy { it.product.key }
+            // HOFER, dm and PENNY send something else rather than nothing for a word they don't know
+            val asksAgain = broader != null && (hits.isEmpty() || broader == terms.plain && terms.split(hits).exact.isEmpty())
+            val shown = (if (asksAgain) hits + source.search(broader, region) else hits).distinctBy { it.product.key }
             repository.rememberNormalPrices(shown)
-            val now = terms.split(shown)
+            val now = terms.split(repository.withSinglePrices(shown))
             // a search for just a number would fit everything
             val known = if (terms.required.isEmpty()) emptyList() else repository.rememberedPrices(source.chain)
             val later = terms.split(known.filter { offer -> shown.none { it.product.isSameItemAs(offer.product) } })
@@ -201,7 +203,7 @@ class SearchService(
     suspend fun searchRaw(query: String, skip: Set<Chain> = emptySet()): List<ChainSearchResult> = eachChain(skip) { source, region ->
         val offers = source.search(query, region)
         repository.rememberNormalPrices(offers)
-        ChainSearchResult(source.chain, offers, rememberedPrices = repository.rememberedPrices(source.chain))
+        ChainSearchResult(source.chain, repository.withSinglePrices(offers), rememberedPrices = repository.rememberedPrices(source.chain))
     }
 
     private suspend fun eachChain(

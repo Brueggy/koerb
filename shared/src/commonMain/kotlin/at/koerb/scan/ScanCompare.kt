@@ -2,8 +2,12 @@ package at.koerb.scan
 
 import at.koerb.ChainSearchResult
 import at.koerb.SearchService
+import at.koerb.compare.SameProduct
 import at.koerb.compare.announcing
 import at.koerb.model.Chain
+import at.koerb.model.Offer
+import at.koerb.model.Product
+import at.koerb.model.ProductKey
 import at.koerb.model.QuantityParser
 import at.koerb.sources.lenientJson
 import at.koerb.sources.obj
@@ -52,6 +56,8 @@ data class ChainComparison(
     /** Other plausible hits, e.g. the chain's own brand. */
     val alternatives: List<Match>,
     val error: String?,
+    /** [best] is only the most similar name, which can be another flavour: the user should check it, and it's never the cheapest. */
+    val unsure: Boolean = false,
 )
 
 data class ScanComparison(
@@ -64,10 +70,10 @@ data class ScanComparison(
      * Cheapest confident match across chains that can be bought today. Compared by Grundpreis (per kg / l / Stk) when every match
      * has one on the same basis, so a bigger pack isn't penalised; otherwise by shelf price.
      */
-    val cheapest: ChainComparison? get() = cheapestOf(chains.filter { it.best?.offer?.available == true })
+    val cheapest: ChainComparison? get() = cheapestOf(chains.filter { it.best?.offer?.available == true && !it.unsure })
 
     /** The one to mark as cheapest: null when only one chain sells it (nothing to compare with). */
-    val winner: ChainComparison? get() = cheapest.takeIf { chains.count { it.best?.offer?.available == true } >= 2 }
+    val winner: ChainComparison? get() = cheapest.takeIf { chains.count { it.best?.offer?.available == true && !it.unsure } >= 2 }
 
     private fun cheapestOf(found: List<ChainComparison>): ChainComparison? {
         val unitPrices = found.map { it.best!!.offer.unitPrice }
@@ -95,13 +101,17 @@ class ScanCompareService(
             gtin = code,
             reference = reference,
             chains = results.map { result ->
+                val wanted = Product(ProductKey(result.chain, code), matchAgainst.name, matchAgainst.brand, matchAgainst.quantity, code)
+                fun sure(offers: List<Offer>): Match? =
+                    SameProduct.find(wanted, offers)?.takeIf { it.certain }?.let { ProductMatcher.match(matchAgainst, it.offer) }
                 val ranked = ProductMatcher.rank(matchAgainst, result.offers)
-                val offered = ranked.firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                val offered = sure(result.offers)?.let { found -> ranked.first { it.offer === found.offer } }
+                    ?: ranked.firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
                 val best = if (offered?.offer?.available == true || result.error != null) {
                     offered
                 } else {
                     // not on offer today, but the shop may have named the normal price
-                    ProductMatcher.rank(matchAgainst, result.rememberedPrices).firstOrNull { it.score >= ProductMatcher.MIN_SCORE }
+                    (sure(result.rememberedPrices) ?: ProductMatcher.best(matchAgainst, result.rememberedPrices))
                         ?.let { it.copy(offer = it.offer.announcing(offered?.offer)) } ?: offered
                 }
                 ChainComparison(
@@ -109,6 +119,7 @@ class ScanCompareService(
                     best = best,
                     alternatives = ranked.filter { it !== offered }.take(3),
                     error = result.error,
+                    unsure = best != null && SameProduct.find(wanted, listOf(best.offer))?.certain != true,
                 )
             },
         )

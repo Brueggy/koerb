@@ -307,7 +307,7 @@ private fun comparisonNote(comparison: ProductComparison, chainPrice: ChainPrice
         },
         "gleicher Barcode".takeIf { match.sameGtin && chainPrice.chain != comparison.reference.product.key.chain },
         "unsicher, bitte prüfen".takeIf { !match.certain },
-        "andere Größe".takeIf { match.sameSize == false },
+        match.sizeNote,
     ).joinToString(" · ").ifEmpty { null }
 }
 
@@ -387,7 +387,7 @@ private fun ChainBasketRow(chain: ChainBasket, items: Int) {
                             "nicht im Angebot".takeIf { offer.isNormalPrice },
                             (offer.scope as? PriceScope.Seen)?.source(),
                             "unsicher".takeIf { !match.certain },
-                            "andere Größe".takeIf { match.sameSize == false },
+                            match.sizeNote,
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),

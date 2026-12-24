@@ -1,8 +1,10 @@
 package at.koerb.compare
 
 import at.koerb.SearchService
+import at.koerb.model.BaseUnit
 import at.koerb.model.Cents
 import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
 import at.koerb.model.Offer
 import at.koerb.model.Product
 import at.koerb.model.Quantity
@@ -44,6 +46,21 @@ data class SameProductMatch(
     /** True when [comparablePrice] isn't what the shelf says. */
     val isConverted: Boolean get() = comparablePrice != offer.price
 
+    /** Both pack sizes are known in the same unit (or it's the same barcode), so [comparablePrice] is for the same amount. */
+    val isComparable: Boolean
+        get() = sameGtin || sameSize == true || referenceQuantity == null || (sameSize == false && offer.product.quantity?.unit == referenceQuantity.unit)
+
+    /** For the line under the offer: null when the packs are the same, or the reference has no size to compare with. */
+    val sizeNote: String?
+        get() = when {
+            sameGtin || sameSize == true || referenceQuantity == null -> null
+            sameSize == false -> "andere Größe"
+            else -> "Größe unbekannt"
+        }
+
+    /** Grams on one side and quite another number of millilitres on the other. */
+    val isOtherKindOfAmount: Boolean get() = !sameGtin && weightAgainstVolume(referenceQuantity, offer.product.quantity)
+
     /**
      * [total] for as many packs as [count] of the reference need. Another pack size counts by amount: two 250 ml cans
      * for one 500 ml bottle, and half the price of a 1 l bottle.
@@ -57,6 +74,10 @@ data class SameProductMatch(
         return pack.copy(amount = pack.amount * packs).priceFor(wanted, total(packs)) ?: total(count)
     }
 }
+
+/** 230 g and 270 ml: ice cream instead of pralines. Condensed milk is 250 g or 236 ml, so 10 % are fine. */
+private fun weightAgainstVolume(a: Quantity?, b: Quantity?): Boolean =
+    a != null && b != null && setOf(a.unit, b.unit) == setOf(BaseUnit.GRAM, BaseUnit.MILLILITER) && minOf(a.amount, b.amount) < 0.9 * maxOf(a.amount, b.amount)
 
 /**
  * Finds the same product (same brand, same variant, preferably the same size) among another chain's hits.
@@ -99,12 +120,12 @@ object SameProduct {
         val names = differences(reference, candidate) ?: (if (isAnyKind(reference, candidate)) 2 else return null)
         // nothing but the brand and no size: a "Red Bull" for € 9,99 is a drinking glass
         val differences = if (names == 0 && sameSize == null && ProductName.of(candidate).isOnlyBrand) 1 else names
-        val certain = differences == 0
+        val certain = differences == 0 && !weightAgainstVolume(reference.quantity, candidate.quantity)
         val tier = when {
             certain && sameSize == true -> 1
             certain && sameSize == null -> 2
             sameSize == true -> 3
-            certain -> 4 // same product, other pack size
+            certain || names == 0 -> 4 // same product, other pack size
             sameSize == null && differences == 1 -> 5
             else -> return null
         }
@@ -134,8 +155,13 @@ object SameProduct {
     private fun differences(a: ProductName, b: ProductName): Int? {
         if (a.contradicts(b)) return null
         val brand = commonBrand(a, b) ?: return null
-        val left = a.core(brand.leftWords)
-        val right = b.core(brand.rightWords)
+        var left = a.core(brand.leftWords)
+        var right = b.core(brand.rightWords)
+        // "Ristorante Pizza Salami" and "Ristorante Salami"; two different kinds of thing stay two products
+        if (left.none { it in ProductName.KINDS } || right.none { it in ProductName.KINDS }) {
+            left = left.filter { it !in ProductName.KINDS }.ifEmpty { left }
+            right = right.filter { it !in ProductName.KINDS }.ifEmpty { right }
+        }
         if (left.isEmpty() && right.isEmpty() && a.brand.isEmpty() && b.brand.isEmpty()) return null
 
         val onlySeason = left.all { it in ProductName.SEASONAL } != right.all { it in ProductName.SEASONAL }
@@ -238,9 +264,10 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
     /** Chains to mark as cheapest: several on a tie, none when only one chain sells it (nothing to compare with). */
     val winners: Set<Chain>
         get() {
-            val today = chains.filter { it.match?.offer?.available == true }
+            val believable = believable(chains)
+            val today = believable.filter { it.match?.offer?.available == true }
             if (today.size < 2) return emptySet()
-            val byUnit = comparableByUnit(chains.filter { it.match != null })
+            val byUnit = comparableByUnit(believable)
             val best = today.minOf { cost(it.match!!, byUnit) }
             return today.filter { cost(it.match!!, byUnit) == best }.mapTo(LinkedHashSet()) { it.chain }
         }
@@ -249,6 +276,19 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
     val samePriceEverywhere: Boolean get() = winners.size == chains.count { it.match?.offer?.available == true } && winners.isNotEmpty()
 
     companion object {
+        /**
+         * Without a size on both sides, a price below two thirds of the others usually belongs to a smaller pack: HOFER's
+         * "Coca-Cola Zero" for € 1,49 next to six bottles for € 7,44. Such a match is listed last and never the cheapest.
+         */
+        private fun believable(chains: List<ChainPrice>): List<ChainPrice> {
+            val found = chains.filter { it.match != null }
+            val known = found.filter { it.match!!.isComparable }.minOfOrNull { it.match!!.comparableItemPrice.value } ?: return found
+            return found.filter { price ->
+                val match = price.match!!
+                match.isComparable || (!match.isOtherKindOfAmount && match.comparableItemPrice.value * 3 >= known * 2)
+            }
+        }
+
         /** Every match has a Grundpreis on the same basis. */
         private fun comparableByUnit(found: List<ChainPrice>): Boolean {
             val units = found.map { it.match!!.offer.bestUnitPrice }
@@ -266,10 +306,12 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
          */
         fun sorted(reference: Offer, chains: List<ChainPrice>): ProductComparison {
             val found = chains.filter { it.match != null }
-            val byUnit = comparableByUnit(found)
+            val believable = believable(found)
+            val byUnit = comparableByUnit(believable)
             val ordered = found.sortedWith(
                 compareBy<ChainPrice> { !it.match!!.offer.available }
-                    .thenBy { cost(it.match!!, byUnit) }
+                    .thenBy { it !in believable }
+                    .thenBy { cost(it.match!!, byUnit && it in believable) }
                     .thenBy { it.match!!.offer.price.value },
             )
             return ProductComparison(reference, ordered + chains.filter { it.match == null })
@@ -362,13 +404,26 @@ data class BasketComparison(val items: List<Product>, val chains: List<ChainBask
     }
 }
 
-/** This normal price, valid until [next] starts: "bald € 0,84 · in der Filiale von 28.12. - 29.12.". */
+private val offerPeriod = Regex("""\b(?:von \d\d\.\d\d\. bis|ab) \d\d\.\d\d\.""")
+
+/**
+ * This normal price, valid until [next] starts: "bald € 0,84 · in der Filiale von 28.12. - 29.12.", with what it takes to
+ * get that price. In words that [at.koerb.model.MultiBuy] doesn't take for a deal that runs now.
+ */
 internal fun Offer.announcing(next: Offer?): Offer {
     if (next == null) return this
-    val dates = next.promoText?.split(" · ")?.firstOrNull { it.startsWith("in der Filiale") }
+    val parts = next.promoText?.split(" · ").orEmpty()
+    val dates = parts.firstOrNull { it.startsWith("in der Filiale") } ?: next.promoText?.let(offerPeriod::find)?.value
+    val withPlus = parts.firstOrNull { it.startsWith("mit Lidl Plus") }
+    val condition = next.multiBuy?.let { if (it.setPrice != null) " (${it.quantity} Stk im Set)" else " (ab ${it.quantity} Stk)" }.orEmpty()
     return copy(
         product = product.copy(webUrl = next.product.webUrl),
-        promoText = listOfNotNull("bald ${next.bestItemPrice.format()}", dates).joinToString(" · "),
+        promoText = listOfNotNull(
+            if (withPlus != null && next.multiBuy == null) "bald ${withPlus.substringBefore(" bis")}" else "bald ${next.bestItemPrice.format()}$condition",
+            parts.firstOrNull { it == MultiBuy.ONLY_WITH_APP },
+            dates,
+            parts.firstOrNull { it.startsWith("nur regional") },
+        ).joinToString(" · "),
     )
 }
 

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 6,
-    "identityHash": "8a5eebcb4aed18e07bfc99455d84b74c",
+    "identityHash": "d4783cb9c26d3f5e97757f7c5540374a",
     "entities": [
       {
         "tableName": "products",
@@ -78,7 +78,7 @@
       },
       {
         "tableName": "price_observations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productKey` TEXT NOT NULL, `scope` TEXT NOT NULL, `priceCents` INTEGER NOT NULL, `regularPriceCents` INTEGER, `promoText` TEXT, `available` INTEGER NOT NULL, `observedAtEpochMs` INTEGER NOT NULL, `lastSeenAtEpochMs` INTEGER NOT NULL)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productKey` TEXT NOT NULL, `scope` TEXT NOT NULL, `priceCents` INTEGER NOT NULL, `regularPriceCents` INTEGER, `promoText` TEXT, `available` INTEGER NOT NULL, `observedAtEpochMs` INTEGER NOT NULL, `lastSeenAtEpochMs` INTEGER NOT NULL, `validUntilEpochDay` INTEGER)",
         "fields": [
           {
             "fieldPath": "id",
@@ -131,6 +131,11 @@
             "columnName": "lastSeenAtEpochMs",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "validUntilEpochDay",
+            "columnName": "validUntilEpochDay",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -629,7 +634,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8a5eebcb4aed18e07bfc99455d84b74c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd4783cb9c26d3f5e97757f7c5540374a')"
     ]
   }
 }

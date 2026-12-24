@@ -75,7 +75,7 @@ class ChainSourcesTest {
         val (stangerl, cabanossi) = PennySource.parseProductsResponse(pennyLive)
 
         assertEquals(ProductKey(Chain.PENNY, "78-397931"), stangerl.product.key)
-        assertEquals("Pausenstangerl Käse", stangerl.product.name)
+        assertEquals("Ich bin Österreich Pausenstangerl Käse", stangerl.product.name) // PENNY names the brand apart
         assertEquals("Ich bin Österreich", stangerl.product.brand)
         assertEquals(Quantity(150.0, BaseUnit.GRAM), stangerl.product.quantity)
         assertEquals(Cents(249), stangerl.price)
@@ -103,7 +103,10 @@ class ChainSourcesTest {
             assertTrue(on(day, skipOver = true).all { it.available })
             assertEquals("-24 % bis 23.12.", on(day).first().promoText)
         }
-        assertEquals(2, on("2026-12-24").size) // a search still shows it, a list of sales doesn't
+        // of an offer that has ended, a search keeps the normal price, a list of sales nothing
+        val (after, afterwards) = on("2026-12-24")
+        assertEquals(listOf(Cents(329), null, null, true), listOf(after.price, after.regularPrice, after.promoText, after.isNormalPrice))
+        assertEquals(Cents(379) to null, afterwards.price to afterwards.multiBuy)
         assertEquals(0, on("2026-12-24", skipOver = true).size)
     }
 
@@ -118,7 +121,8 @@ class ChainSourcesTest {
         assertNull(texts(offerList = false).last()) // in a search, a date alone doesn't make it an offer
         val gouda = PennySource.parseProductsResponse(body).first()
         assertEquals(Cents(199), gouda.price)
-        assertNull(gouda.multiBuy) // what a single one costs isn't known
+        assertEquals(MultiBuy(2, Cents(199), singlePriceUnknown = true), gouda.multiBuy) // what a single one costs isn't known
+        assertNull(gouda.namedNormalPrice)
     }
 
     @Test fun pennySearchRequest() = runTest {
@@ -226,7 +230,9 @@ class ChainSourcesTest {
     @Test fun hoferSearchRequest() = runTest {
         val recorder = Recorder { hoferLive }
         val offers = HoferSource(recorder.client, clock = clockAt("2026-12-17T10:00:00Z")).search("käse", region, 30)
-        val url = recorder.requests.single().url
+        // 135 hits, and the end of the page still has cheese: two more pages, no more
+        assertEquals(listOf<String?>("0", "60", "120"), recorder.requests.map { it.url.parameters["offset"] })
+        val url = recorder.requests.first().url
         assertEquals("asl.api.hofer.at", url.host)
         assertEquals("/commerce/v3/product-search", url.encodedPath)
         assertEquals("käse", url.parameters["q"])
@@ -447,6 +453,6 @@ class ChainSourcesTest {
             if ("*/*" in accept) respond(lidlLive, headers = headersOf(HttpHeaders.ContentType, "application/mindshift.search+json;version=2"))
             else respond("", HttpStatusCode.Unauthorized)
         })
-        assertEquals(1, LidlSource(http).search("milch", region, 30).size, "Accept was: $accept")
+        assertEquals(1, LidlSource(http, clock = clockAt("2026-12-17T10:00:00Z")).search("milch", region, 30).size, "Accept was: $accept")
     }
 }

@@ -339,7 +339,7 @@ internal class FakeDao : KoerbDao {
     override suspend fun product(productKey: String) = products[productKey]
     override suspend fun latestObservation(productKey: String) = observations.lastOrNull { it.productKey == productKey }
     override suspend fun insertObservation(observation: PriceObservationEntity): Long {
-        val id = observations.size + 1L
+        val id = (observations.maxOfOrNull { it.id } ?: 0) + 1
         observations += observation.copy(id = id); changed(); return id
     }
     override suspend fun touchObservation(id: Long, lastSeenAtEpochMs: Long) {
@@ -374,6 +374,8 @@ internal class FakeDao : KoerbDao {
     }
     override suspend fun importedPrices(productKey: String) = imported.values.filter { it.productKey == productKey }.sortedBy { it.epochDay }
     override fun observeHistoryImports() = watch { imports.values.toList() }
+    override suspend fun deleteHistoryImport(productKey: String) { imports.remove(productKey); changed() }
+    override suspend fun deleteObservations(productKey: String) { observations.removeAll { it.productKey == productKey }; changed() }
     override suspend fun historyImport(productKey: String) = imports[productKey]
     override suspend fun historyImports() = imports.values.toList()
     override suspend fun deleteImportedPrices(productKey: String) { imported.keys.removeAll { it.first == productKey }; changed() }

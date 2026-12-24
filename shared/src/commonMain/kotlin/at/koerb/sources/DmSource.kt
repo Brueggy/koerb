@@ -14,6 +14,8 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * dm drogerie markt via dm's product search service (product-search.services.dmtech.com).
@@ -23,10 +25,10 @@ import kotlinx.serialization.json.JsonElement
  *    address for Körb's requests, so Körb asks for it directly.
  *  - `{"products":[item],"count","currentPage","pageSize","totalPages"}`
  *  - item: dan (dm's article number), gtin (a number), brandName, title ("Alpenmilch haltbar 3,5%, 1 l": the size
- *    follows the last comma), tileData.price.price.current.value ("1,55 €", only as text),
+ *    follows the last comma, pieces are "50 St"), tileData.price.price.current.value ("1,55 €", only as text),
  *    tileData.price.tileInfos ("1 l (1,55 € je 1 l)"), tileData.images[].tileSrc, tileData.self (web path).
  *  - Every product has a GTIN, so a scanned barcode matches exactly.
- *  - No promotion was in the capture: any other entry under price.price with a value higher than the current
+ *  - dm has no weekly offers ("Dauerpreis"), and no promotion was in the capture: any other entry under price.price with a value higher than the current
  *    price is taken as the regular price (unverified).
  */
 class DmSource(
@@ -46,7 +48,7 @@ class DmSource(
         http.get(SEARCH_URL) {
             parameter("query", query.trim())
             parameter("pageSize", size)
-            // the name the answer uses for it; not verified live. If dm ignored it, the same products would come again.
+            // the name the answer uses for it, and two public projects for dm in Germany; not verified live here
             if (page > 0) parameter("currentPage", page)
             parameter("searchType", "product")
             parameter("type", "search")
@@ -58,9 +60,11 @@ class DmSource(
         private const val PAGE_SIZE = 50
         private const val WEB_BASE = "https://www.dm.at"
 
-        /** The longest run of leading words that reads as a size: "500 ml EINWEG mit Pfand" -> 500 ml. */
+        private val PIECES = Regex("""^(\d+)\s*(?:St|Btl|Bl|Paar)\b""")
+
+        /** The longest run of leading words that reads as a size: "500 ml EINWEG mit Pfand" -> 500 ml. dm's own "50 St" and "20 Btl" (tea bags) are pieces. */
         internal fun leadingQuantity(text: String): Quantity? {
-            val words = text.trim().split(Regex("""\s+"""))
+            val words = text.trim().replace(PIECES, "$1 Stk").split(Regex("""\s+"""))
             for (n in words.size downTo 1) {
                 QuantityParser.parse(words.take(n).joinToString(" "))?.let { return it }
             }
@@ -81,6 +85,10 @@ class DmSource(
             // "Alpenmilch haltbar 3,5%, 1 l" or "Cola Zero, 500 ml EINWEG mit Pfand": the size follows the last comma
             val quantity = title.substringAfterLast(", ", "").takeIf { it.isNotBlank() }?.let(::leadingQuantity)
             val bareTitle = if (quantity != null) title.substringBeforeLast(", ") else title
+            // "0,25 l (7,00 € je 1 l)"
+            val counted = quantity ?: item.at("tileData", "price", "tileInfos").arr()?.firstNotNullOfOrNull { info ->
+                (info as? JsonPrimitive)?.contentOrNull?.takeIf { '(' in it }?.substringBefore('(')?.let(::leadingQuantity)
+            }
             val name = if (brand == null || bareTitle.startsWith(brand, ignoreCase = true)) bareTitle else "$brand $bareTitle"
 
             val prices = item.at("tileData", "price", "price").obj() ?: return null
@@ -97,7 +105,7 @@ class DmSource(
                     key = ProductKey(Chain.DM, id),
                     name = name,
                     brand = brand,
-                    quantity = quantity,
+                    quantity = counted,
                     gtin = item.string("gtin") ?: item.string("tileData", "gtin"),
                     imageUrl = item.at("tileData", "images").arr()?.firstOrNull()?.obj()?.string("tileSrc"),
                     webUrl = self?.let { if (it.startsWith("http")) it else WEB_BASE + it },

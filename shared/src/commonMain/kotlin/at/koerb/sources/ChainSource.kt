@@ -1,5 +1,6 @@
 package at.koerb.sources
 
+import at.koerb.data.isSameItemAs
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
@@ -30,6 +31,17 @@ interface ChainSource {
      */
     suspend fun salesPage(region: RegionContext, page: Int): SearchPage = throw SourceException(chain, "hat keine Liste der Aktionen")
 
+    /**
+     * [product] among a search's [hits], under its own key. A shop with nothing but offers gives a product another number
+     * from offer to offer, or two at once: the same barcode or name in the same size is the same product, and the best offer counts.
+     */
+    fun find(product: Product, hits: List<Offer>): Offer? {
+        if (!chain.listsOnlyOffers) return hits.firstOrNull { it.product.key == product.key }
+        val best = hits.filter { it.product.isSameItemAs(product) }
+            .minWithOrNull(compareBy({ !it.available }, { it.price.value }, { it.product.key != product.key })) ?: return null
+        return best.copy(product = best.product.copy(key = product.key))
+    }
+
     /** What to search for to find [product] again, until one search has it. */
     fun refreshQueries(product: Product): List<String> = listOf(product.name)
 
@@ -43,7 +55,7 @@ interface ChainSource {
         return products.associate { product ->
             product.key to (refused ?: try {
                 val hit = refreshQueries(product).firstNotNullOfOrNull { query ->
-                    search(query, region, limit = 50).firstOrNull { it.product.key == product.key }
+                    find(product, search(query, region, limit = 50))
                 }
                 if (hit != null) RefreshResult.Found(hit) else RefreshResult.NotFound
             } catch (e: Exception) {

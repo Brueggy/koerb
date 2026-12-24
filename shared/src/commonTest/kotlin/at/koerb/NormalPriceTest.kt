@@ -124,7 +124,7 @@ class LidlNormalPriceTest {
         assertEquals(listOf<Any?>(Cents(199), null, null, "nur mit Lidl Plus"), listOf(ham.price, ham.regularPrice, ham.namedNormalPrice, ham.promoText))
         // for everyone, and cheaper with Lidl Plus: what everyone pays counts
         val sprite = item("SPRITE Sprite", """"price":1.29,"packaging":{"text":"Je 1,5 l"}""", """"lidlPlus":[{"price":{"price":0.99,"oldPrice":2.49}}],""").single()
-        assertEquals(Cents(129) to null, sprite.price to sprite.promoText)
+        assertEquals(Cents(129) to "mit Lidl Plus € 0,99", sprite.price to sprite.promoText)
         assertTrue(LidlSource.parseSearchResponse("""{"items":[{"gridbox":{"data":{"productId":1,"fullTitle":"Kaputt","price":{},"lidlPlus":[]}}}]}""").isEmpty())
     }
 
@@ -331,7 +331,7 @@ class NormalPriceTest {
         repository.rememberNormalPrices(listOf(offer(Chain.LIDL, "7", known.product.name, "MONSTER", 89, before = 179, gtin = "5060337500401")))
         assertEquals(1, repository.rememberedPrices(Chain.LIDL).count { it.product.name == known.product.name })
         assertEquals(Cents(179), repository.rememberedPrices(Chain.LIDL).first { it.product.name == known.product.name }.price)
-        clock.now += KoerbRepository.FORGET_NORMAL_PRICES + 1.days
+        clock.now += KoerbRepository.FORGET_NORMAL_PRICES + 7.days // the newest ones are from 24.12.2026
         assertTrue(repository.rememberedPrices(Chain.LIDL).isEmpty())
     }
 

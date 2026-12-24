@@ -29,14 +29,17 @@ import kotlinx.serialization.json.JsonPrimitive
  *  - Full sets only (BILLA's page of sales, 22.12.2026): promotionType "PER_SET_OF", promotionQuantity 3, promotionText
  *    "Bei 3 Packungen je", tags ["pt-2plus1", "pt-multi"]; regular.value is the price each in a full set.
  *  - "FROM" without price.standard (PENNY, 23.12.2026): what one item costs isn't given, only the price from that many on.
- *  - price.loyalty.value: the price with the customer card (PENNY, 23.12.2026).
+ *    Announced sets come without it too, as their prices of exactly half the normal one show.
+ *  - price.loyalty.value: the price with the customer card (PENNY, 23.12.2026); price.standard is then the current price.
+ *  - PENNY's brands stand only in brand.name ("Classic" by "Nescafe"); its amount "0.25" "ml" is a quarter of a litre.
  *  - price.lowestPrice: lowest price of the last 30 days (EU Omnibus rule), NOT a struck-through price.
  *  - No GTINs.
  */
 internal object ReweProducts {
     /**
-     * With [today], offers of a coming week aren't available yet. [skipOver], for a list of offers: leaves out those that
-     * have ended, and says until when the others run even if they have no reduction to show.
+     * With [today], offers of a coming week aren't available yet, and of those that have ended only the normal price is
+     * left. [skipOver], for a list of offers: leaves out those that have ended altogether, and says until when the others
+     * run even if they have no reduction to show.
      */
     fun parseResponse(
         body: String,
@@ -50,7 +53,9 @@ internal object ReweProducts {
         val results = root.obj()?.get("results").arr() ?: root.arr() ?: return emptyList()
         return results.mapNotNull { element ->
             val end = element.obj()?.let { date(it, "validityEnd") }
-            if (skipOver && today != null && end != null && end < today) null else parseItem(element, chain, scope, webBase, today, offerList = skipOver)
+            val over = today != null && end != null && end < today
+            if (skipOver && over) return@mapNotNull null
+            parseItem(element, chain, scope, webBase, today, offerList = skipOver)?.let { if (over) it.over(today) else it }
         }
     }
 
@@ -81,7 +86,7 @@ internal object ReweProducts {
         // `value` is the price of `amount` units; for weighed items that is 1000 g, i.e. the price per kg.
         val unit = item.string("volumeLabelShort") ?: item.string("price", "baseUnitShort") ?: "Stk"
         val amount = item.double("amount") ?: 1.0
-        val quantity = QuantityParser.of(amount, unit)
+        val quantity = QuantityParser.of(amount, if (amount < 1.0 && unit.trim().equals("ml", ignoreCase = true)) "l" else unit)
 
         val standard = cents(item, "standard")
         val crossed = item.double("price", "crossed")?.let { Cents(it.toLong()) }
@@ -121,10 +126,11 @@ internal object ReweProducts {
             regular = (crossed ?: standard)?.takeIf { it > price }
             val badges = item["badges"].arr()?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
             val percent = item.double("price", "discountPercentage")?.toInt()?.takeIf { it != 0 }
-            val onlyFrom = promotionQuantity.toInt().takeIf { promotionType == "FROM" && it >= 2 && standard == null }
+            val onlyFrom = promotionQuantity.toInt().takeIf { it >= 2 && standard == null }
             val withCard = cents(item, "loyalty")?.takeIf { it.value > 0 && it < current }
             val label = when {
-                onlyFrom != null -> "ab $onlyFrom Stk je ${current.format()}"
+                onlyFrom != null && promotionType == "PER_SET_OF" -> "$onlyFrom um ${Cents(current.value * onlyFrom).format()}"
+                onlyFrom != null && promotionType == "FROM" -> "ab $onlyFrom Stk je ${current.format()}"
                 withCard != null -> "mit Kundenkarte ${withCard.format()}"
                 regular != null && percent != null -> "${if (percent < 0) "" else "-"}$percent %"
                 regular != null -> "Aktion"
@@ -135,13 +141,15 @@ internal object ReweProducts {
             promoText = label?.let { it + period } ?: if (upcoming || offerList) period.trim().ifEmpty { null } else null
         }
 
+        val brand = item.string("brand", "name") ?: item.string("brand")
+        val cheaperWithCard = cents(item, "loyalty")?.let { it.value > 0 && it < current } == true
         val slug = item.string("slug")
         val image = item["images"].arr()?.firstOrNull()?.let { (it as? JsonPrimitive)?.content ?: it.obj()?.string("url") }
         return Offer(
             product = Product(
                 key = ProductKey(chain, sku),
-                name = name,
-                brand = item.string("brand", "name") ?: item.string("brand"),
+                name = if (chain == Chain.PENNY) withBrand(name, brand) else name,
+                brand = brand,
                 quantity = quantity,
                 gtin = item.string("gtin") ?: item.string("ean"),
                 imageUrl = image,
@@ -152,8 +160,13 @@ internal object ReweProducts {
             regularPrice = regular,
             promoText = promoText,
             available = !upcoming && item.bool("available") != false,
+            validUntil = date(item, "validityEnd").takeIf { chain == Chain.PENNY },
+            isUsualPrice = !multiBuy && cheaperWithCard && standard == current,
         )
     }
+
+    /** "Classic" by "Nescafe" -> "Nescafe Classic" */
+    fun withBrand(name: String, brand: String?): String = if (brand == null || name.contains(brand, ignoreCase = true)) name else "$brand $name"
 
     private val plusTag = Regex("""pt-(\d)plus(\d)""")
 

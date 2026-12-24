@@ -2,6 +2,7 @@ package at.koerb.sources
 
 import at.koerb.model.Cents
 import at.koerb.model.Chain
+import at.koerb.model.MultiBuy
 import at.koerb.model.Offer
 import at.koerb.model.PriceScope
 import at.koerb.model.Product
@@ -16,10 +17,13 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.format
+import kotlinx.datetime.format.char
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -45,7 +49,10 @@ import kotlin.time.Instant
  *  - keyfacts.description is an HTML list of remarks; "Verschiedene Sorten" is said only there.
  *  - Offers only for Lidl Plus users have no price.price, just lidlPlus[].price in the same form ("Ab 2 Stk. je 200 g
  *    (Einzeln = 2.99)": the single price is for everyone). Its oldPrice can be the recommended price without saying so
- *    (Pepsi, Sprite), so it isn't used.
+ *    (Pepsi, Sprite), so it isn't used. What everyone pays is regionsPrices."1".currentLidlPlusPrice.price.oldPrice, unless
+ *    its discount says fromRecommendedPrice or fromNormalPriceForLidlPlus: in all 9 offers of 10.11.2026 that have both
+ *    prices it equals price.oldPrice.
+ *  - Offers for everyone can have an even lower lidlPlus[].price.
  *  - "Je 12 Stück (Sortimentsprodukt: 10 Stk. = 2.66)", in packaging or basePrice: the price of the pack Lidl always has.
  *  - keyfacts.supplementalDescription is a note in HTML ("<p>REGIONAL ERH&Auml;LTLICH</p>"), or the brand in the old API.
  *  - Everything on sale: the same call without `q`, with category.id=[FOOD_CATEGORY] ("Essen & Trinken", the value
@@ -100,19 +107,22 @@ class LidlSource(
 
         /** Added to the name of an offer for all kinds of a product; Lidl's search doesn't know these words. */
         private const val SEVERAL_KINDS = " versch. Sorten"
-        private val severalKinds = Regex("verschiedene\\s+sorten", RegexOption.IGNORE_CASE)
+        private val severalKinds = Regex("versch(?:iedene|\\.)\\s*sorten", RegexOption.IGNORE_CASE)
         private const val WEB_BASE = "https://www.lidl.at"
-        private const val LIDL_PLUS_ONLY = "nur mit Lidl Plus"
+        private const val LIDL_PLUS_ONLY = MultiBuy.ONLY_WITH_APP
+        private val dayMonth = LocalDate.Format { day(); char('.'); monthNumber(); char('.') }
 
         fun parseSearchResponse(body: String, now: Instant = Clock.System.now()): List<Offer> {
-            val root = lenientJson.parseToJsonElement(body)
+            val root = lenientJson.parseToJsonElement(body.replace('\u00a0', ' ').replace("\\u00a0", " ").replace("\\u00A0", " "))
             // old gridboxes API: a plain array of products; current API: items[].gridbox.{data, meta}
             root.arr()?.let { products -> return products.mapNotNull { parseItem(it, null, now) } }
             return root.obj()?.get("items").arr().orEmpty().flatMap { element ->
                 val gridbox = element.obj()?.get("gridbox").obj()
                 val item = gridbox?.get("data") ?: element
                 val offer = parseItem(item, gridbox?.get("meta").obj(), now)
-                listOfNotNull(offer, offer?.let { usualPack(it, item, now) })
+                val today = now.toLocalDateTime(RefreshPolicy.ZONE).date
+                val over = offer?.validUntil?.let { it < today } == true
+                listOfNotNull(if (over) offer.over(today) else offer, offer?.let { usualPack(it, item, now) })
             }
         }
 
@@ -150,13 +160,16 @@ class LidlSource(
 
             val forAll = item["price"].obj()?.takeIf { it.double("price") != null }
             val prices = forAll ?: item["lidlPlus"].arr()?.firstOrNull()?.obj()?.get("price").obj() ?: return null
-            val plusOnly = LIDL_PLUS_ONLY.takeIf { forAll == null }
             val shown = prices.double("price")?.let(Cents::ofEuros) ?: return null
             if (shown.value <= 0) return null
             val packaging = prices.string("packaging", "text")
             val old = forAll?.double("oldPrice")?.let(Cents::ofEuros)
             val deal = packaging?.let { quantityDeal(it, prices.string("basePrice", "text"), old, shown) }
-            val price = deal?.single ?: shown
+            val forOthers = if (forAll == null && deal == null) priceForOthers(item)?.takeIf { it > shown } else null
+            val price = deal?.single ?: forOthers ?: shown
+            val withPlus = if (forAll == null) forOthers?.let { shown } else plusPrice(item)?.takeIf { it < shown }
+            val plusOnly = LIDL_PLUS_ONLY.takeIf { forAll == null && forOthers == null }
+            val plusText = plusOnly ?: withPlus?.let { "mit Lidl Plus ${it.format()}" }
             val discount = forAll?.string("discount", "discountText")
                 ?: forAll?.string("discount", "percentageDiscount")?.let { "-$it %" }
             val badge = item.at("stockAvailability", "badgeInfo", "badges").arr()?.firstOrNull()?.obj()?.string("text")
@@ -164,6 +177,7 @@ class LidlSource(
             // a weekly offer that starts later can't be bought yet
             val startsAt = item.double("storeStartDate")?.let { Instant.fromEpochSeconds(it.toLong()) }
             val upcoming = startsAt != null && startsAt > now
+            val endsOn = item.double("storeEndDate")?.let { Instant.fromEpochSeconds(it.toLong()).toLocalDateTime(RefreshPolicy.ZONE).date }
 
             val image = item.string("image") ?: item.string("image_V1", "image") ?: item["imageList"].arr()?.firstOrNull()?.let {
                 (it as? JsonPrimitive)?.content ?: it.obj()?.string("image")
@@ -183,13 +197,28 @@ class LidlSource(
                 price = price,
                 regularPrice = old?.takeIf { it > price },
                 promoText = when {
-                    upcoming && deal != null -> listOfNotNull(deal.text, plusOnly, badge, regional)
-                    upcoming -> listOfNotNull(plusOnly, badge ?: offerText, regional)
-                    else -> listOfNotNull(offerText ?: badge.takeIf { plusOnly == null }, plusOnly, regional)
+                    upcoming && deal != null -> listOfNotNull(deal.text, plusText, badge, regional)
+                    upcoming -> listOfNotNull(plusText, badge ?: offerText, regional)
+                    else -> {
+                        val until = endsOn?.let { " bis ${it.format(dayMonth)}" }.orEmpty()
+                        listOfNotNull(offerText?.plus(until) ?: badge.takeIf { plusText == null }, plusText?.let { if (offerText == null) it + until else it }, regional)
+                    }
                 }.joinToString(" · ").ifEmpty { null },
                 available = !upcoming,
+                validUntil = endsOn,
+                isUsualPrice = forAll == null && (deal != null || forOthers != null),
             )
         }
+
+        /** What customers without Lidl Plus pay for something that is only on offer with it. */
+        private fun priceForOthers(item: JsonObject): Cents? {
+            val price = item.at("regionsPrices", "1", "currentLidlPlusPrice", "price").obj() ?: return null
+            val isOther = price.bool("discount", "fromRecommendedPrice") == false && price.bool("discount", "fromNormalPriceForLidlPlus") == false
+            return price.double("oldPrice")?.takeIf { isOther }?.let(Cents::ofEuros)
+        }
+
+        private fun plusPrice(item: JsonObject): Cents? =
+            item["lidlPlus"].arr()?.firstOrNull()?.obj()?.double("price", "price")?.let(Cents::ofEuros)?.takeIf { it.value > 0 }
 
         /** What one item costs and the deal in words that MultiBuy reads. */
         private class QuantityDeal(val single: Cents, val text: String)
@@ -218,7 +247,7 @@ class LidlSource(
          * package size. None for "1 kg = 9.16" (that's the price per kg) and for "Je 190/200 g" (depends on the kind).
          */
         internal fun parseSize(text: String): Quantity? {
-            val head = text.substringBefore("(").trim()
+            val head = text.substringBefore("(").substringBefore("|").trim()
             return if ('=' in head || severalSizes.containsMatchIn(head)) null else QuantityParser.parse(head)
         }
     }

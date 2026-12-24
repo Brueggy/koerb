@@ -18,6 +18,7 @@ import at.koerb.sources.RefreshResult
 import at.koerb.sources.shopErrorText
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.toLocalDateTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 
@@ -71,20 +72,25 @@ class BasketRefresher(
             for (entry in chainEntries) {
                 val key = entry.item.productKey
                 val watched = entry.watchedItem()
-                val previous = entry.latest?.toSnapshot()
                 when (val result = results[entry.product.key] ?: RefreshResult.Failed("keine Antwort")) {
                     is RefreshResult.Found -> {
                         checked++
                         repository.setMissCount(key, 0)
                         repository.rememberNormalPrices(listOf(result.offer))
+                        if (result.offer.isNormalPrice) {
+                            events += backToRemembered(entry, result.offer)
+                            continue
+                        }
                         val before = if (result.offer.available) null else repository.rememberedPrice(entry.product)
                         if (before != null) {
                             // an offer that starts later: until then the normal price counts
                             events += backToRemembered(entry, before.announcing(result.offer))
                             continue
                         }
-                        val detected = detector.detect(watched, previous, result.offer.toSnapshot())
-                        repository.recordObservation(result.offer)
+                        val offer = repository.withSinglePrices(listOf(result.offer)).single()
+                        val previous = if (repository.isForAnotherAmount(offer)) null else entry.latest?.toSnapshot()
+                        val detected = detector.detect(watched, previous, offer.toSnapshot())
+                        repository.recordObservation(offer)
                         events += if (detected.any { it is PriceEvent.Dropped }) {
                             // only now is the new price part of the history
                             val newLow = repository.priceStats(key).newLow
@@ -97,13 +103,15 @@ class BasketRefresher(
                         checked++
                         val misses = entry.item.missCount + 1
                         repository.setMissCount(key, misses)
-                        val over = misses >= missesBeforeUnavailable || entry.hasRememberedPrice
+                        val ended = entry.latest?.validUntilEpochDay?.let { it < startedAt.toLocalDateTime(RefreshPolicy.ZONE).date.toEpochDays() } == true
+                        val over = misses >= missesBeforeUnavailable || entry.hasRememberedPrice || ended
                         val before = if (over) repository.rememberedPrice(entry.product) else null
                         if (before != null) {
                             events += backToRemembered(entry, before)
                         } else {
-                            events += detector.detect(watched, previous, current = null, consecutiveMisses = misses)
-                            if (misses == missesBeforeUnavailable) repository.recordUnavailable(key)
+                            val counted = if (ended) missesBeforeUnavailable else misses
+                            events += detector.detect(watched, entry.latest?.toSnapshot(), current = null, consecutiveMisses = counted)
+                            if (counted == missesBeforeUnavailable) repository.recordUnavailable(key)
                         }
                     }
                     is RefreshResult.Failed -> failed[chain] = result.reason

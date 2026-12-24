@@ -16,6 +16,8 @@ data class HistoryTarget(
     val gtin: String? = null,
     /** Newest price Körb has seen; used to reject matches whose prices are on another scale (per kg vs. per pack). */
     val currentPrice: Cents? = null,
+    /** The price each of the multi-buy deal that runs now, see [HistoryMerge.withoutRunningDeal]. */
+    val dealPrice: Cents? = null,
 )
 
 /** How an archive product was tied to a basket product, best first. */
@@ -56,7 +58,6 @@ class ArchiveMatcher(targets: List<HistoryTarget>) {
         .filter { (_, words) -> words.isNotEmpty() }
         .groupBy { (target, _) -> target.chain }
     private val best = mutableMapOf<String, ArchiveMatch>()
-    private val currentPrices = targets.associate { it.productKey to it.currentPrice }
 
     /** Cheap pre-check before an item's history is parsed. */
     fun accepts(chain: Chain, id: String, name: String): Boolean {
@@ -83,7 +84,9 @@ class ArchiveMatcher(targets: List<HistoryTarget>) {
     fun results(): Map<String, ArchiveMatch> = best.toMap()
 
     private fun consider(target: HistoryTarget, item: ArchiveItem, kind: MatchKind, score: Double) {
-        if (!plausible(currentPrices[target.productKey], item.history.last().price)) return
+        val archived = item.history.last().price
+        // the archive has the price each of a running deal: 1+1 gratis is just under half
+        if (!plausible(target.currentPrice, archived) && !(target.dealPrice != null && plausible(target.dealPrice, archived))) return
         val candidate = ArchiveMatch(target.productKey, kind, item.id, item.name, score, item.history)
         val current = best[target.productKey]
         if (current == null || candidate.isBetterThan(current)) best[target.productKey] = candidate

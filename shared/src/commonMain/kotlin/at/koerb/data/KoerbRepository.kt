@@ -4,6 +4,7 @@ import at.koerb.alerts.AlertChoice
 import at.koerb.alerts.AlertMode
 import at.koerb.alerts.PriceSnapshot
 import at.koerb.alerts.WatchedItem
+import at.koerb.compare.Words
 import at.koerb.history.ArchiveMatch
 import at.koerb.history.ArchivePoint
 import at.koerb.history.BasketStatistics
@@ -34,6 +35,7 @@ import at.koerb.sales.FollowedLine
 import at.koerb.sales.SaleLine
 import at.koerb.sales.SaleOffer
 import at.koerb.scan.ProductMatcher
+import at.koerb.sources.ReweProducts
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -263,6 +265,7 @@ class KoerbRepository(
                 quantity = entry.product.quantity,
                 gtin = entry.product.gtin,
                 currentPrice = entry.latest?.priceCents?.let(::Cents),
+                dealPrice = entry.currentOffer()?.multiBuy?.pricePerItem,
             )
         }
     }
@@ -293,16 +296,17 @@ class KoerbRepository(
         val now = clock.now().toEpochMilliseconds()
         checked.forEach { target ->
             val match = matches[target.productKey]
+            val (history, until) = HistoryMerge.withoutRunningDeal(match?.history.orEmpty(), coverage[target.chain], target.currentPrice, target.dealPrice)
             dao.replaceImportedHistory(
                 HistoryImportEntity(
                     productKey = target.productKey,
                     matchKind = match?.kind?.name,
                     archiveId = match?.archiveId,
                     archiveName = match?.archiveName,
-                    coverageEndEpochDay = coverage[target.chain]?.toEpochDays(),
+                    coverageEndEpochDay = until?.toEpochDays(),
                     checkedAtEpochMs = now,
                 ),
-                match?.history.orEmpty().map { ImportedPriceEntity(target.productKey, it.date.toEpochDays(), it.price.value) },
+                history.map { ImportedPriceEntity(target.productKey, it.date.toEpochDays(), it.price.value) },
             )
         }
         if (coverage.isNotEmpty()) {
@@ -360,7 +364,8 @@ class KoerbRepository(
      * Stores what a check of [line] found and returns the sales that weren't there at the check before (none on the
      * first check, when everything would be new).
      */
-    suspend fun storeSales(line: SaleLine, sales: List<Offer>, products: Int, complete: Boolean): List<Offer> {
+    suspend fun storeSales(line: SaleLine, found: List<Offer>, products: Int, complete: Boolean): List<Offer> {
+        val sales = withSinglePrices(found)
         val now = clock.now().toEpochMilliseconds()
         val checkedBefore = dao.saleLines().any { it.lineKey == line.key && it.firstCheckedAtEpochMs != null }
         // an announced offer counts as new again on the day it starts
@@ -393,12 +398,31 @@ class KoerbRepository(
     suspend fun rememberedPrices(chain: Chain): List<Offer> {
         val seen = HashSet<Any>()
         // a shop can give the same product another number in its next offer
-        return allRememberedPrices(chain).filter { offer -> seen.add(offer.product.gtin?.let(ProductMatcher::normalizeGtin) ?: (offer.product.name to offer.product.quantity)) }
+        return allRememberedPrices(chain).filter { (product) ->
+            seen.add(listOf(product.gtin?.let(ProductMatcher::normalizeGtin) ?: listOf(product.brand?.let(Words::normalize), product.name), product.quantity))
+        }
     }
 
     /** What [product] costs while its shop doesn't show it, or null if that isn't known. */
     suspend fun rememberedPrice(product: Product): Offer? =
         allRememberedPrices(product.key.chain).firstOrNull { it.product.isSameItemAs(product) }?.copy(product = product.copy(webUrl = null))
+
+    /**
+     * The price is new because the shop or Körb now names another size: a kilo instead of 100 g. The prices so far would
+     * make that look like a rise.
+     */
+    suspend fun isForAnotherAmount(offer: Offer): Boolean {
+        val key = offer.product.key.asString()
+        val size = offer.product.quantity ?: return false
+        val price = dao.latestObservation(key)?.priceCents ?: return false
+        return ProductMatcher.sameSize(dao.product(key)?.toProduct()?.quantity, size) != true && price != offer.price.value
+    }
+
+    /** Adds the single price known from another day to offers that only say what each costs from some number on. */
+    suspend fun withSinglePrices(offers: List<Offer>): List<Offer> = offers.map { offer ->
+        val known = if (offer.multiBuy?.singlePriceUnknown == true) rememberedPrice(offer.product) else null
+        if (known != null && known.price > offer.price) offer.copy(price = known.price) else offer
+    }
 
     private suspend fun allRememberedPrices(chain: Chain): List<Offer> {
         val oldest = clock.now() - FORGET_NORMAL_PRICES
@@ -484,6 +508,7 @@ class KoerbRepository(
     /** Stores the product and, if anything changed since the newest observation, a new history row. */
     suspend fun recordObservation(offer: Offer) {
         val now = clock.now().toEpochMilliseconds()
+        if (isForAnotherAmount(offer)) dao.forgetPrices(offer.product.key.asString())
         dao.upsertProduct(offer.product.toEntity(now))
         val key = offer.product.key.asString()
         val latest = dao.latestObservation(key)
@@ -496,6 +521,7 @@ class KoerbRepository(
             available = offer.available,
             observedAtEpochMs = now,
             lastSeenAtEpochMs = now,
+            validUntilEpochDay = offer.validUntil?.toEpochDays(),
         )
         if (latest != null && latest.sameValuesAs(candidate)) dao.touchObservation(latest.id, now) else dao.insertObservation(candidate)
     }
@@ -541,7 +567,7 @@ class KoerbRepository(
 
 private fun PriceObservationEntity.sameValuesAs(other: PriceObservationEntity) =
     scope == other.scope && priceCents == other.priceCents && regularPriceCents == other.regularPriceCents &&
-        promoText == other.promoText && available == other.available
+        promoText == other.promoText && available == other.available && validUntilEpochDay == other.validUntilEpochDay
 
 fun PriceObservationEntity.toSnapshot() = PriceSnapshot(
     price = Cents(priceCents),
@@ -583,10 +609,13 @@ private fun quantityOf(amount: Double?, unit: String?): Quantity? {
     return amount?.let { Quantity(it, baseUnit) }
 }
 
-/** The same thing in the same shop, also when the shop has given it another number since. */
-fun Product.isSameItemAs(other: Product): Boolean = key == other.key || key.chain == other.key.chain && when {
+/** The same thing in the same shop, also when the shop has given it another number since. Lidl uses one number for bottles of 1,5 l and 2 l. */
+fun Product.isSameItemAs(other: Product): Boolean = key.chain == other.key.chain && when {
+    key == other.key && key.chain != Chain.LIDL -> true
+    ProductMatcher.sameSize(quantity, other.quantity) == false -> false
+    key == other.key -> true
     gtin != null && other.gtin != null -> ProductMatcher.normalizeGtin(gtin) == ProductMatcher.normalizeGtin(other.gtin)
-    else -> name == other.name && quantity == other.quantity
+    else -> name == other.name && quantity == other.quantity && brand?.let(Words::normalize) == other.brand?.let(Words::normalize)
 }
 
 private fun Product.toNormalPrice(price: Cents, namedAt: Long) = NormalPriceEntity(
@@ -603,9 +632,9 @@ private fun Product.toNormalPrice(price: Cents, namedAt: Long) = NormalPriceEnti
     namedAtEpochMs = namedAt,
 )
 
-/** Without the shop's page, which is gone when the offer is over. */
+/** Without the shop's page, which is gone when the offer is over. Older versions stored PENNY's names without the brand. */
 private fun NormalPriceEntity.toOffer() = Offer(
-    Product(ProductKey(Chain.valueOf(chain), chainProductId), name, brand, quantityOf(quantityAmount, quantityUnit), gtin, imageUrl),
+    Product(ProductKey(Chain.valueOf(chain), chainProductId), if (chain == Chain.PENNY.name) ReweProducts.withBrand(name, brand) else name, brand, quantityOf(quantityAmount, quantityUnit), gtin, imageUrl),
     PriceScope.NormalPrice(Instant.fromEpochMilliseconds(namedAtEpochMs).toLocalDateTime(RefreshPolicy.ZONE).date),
     Cents(priceCents),
 )

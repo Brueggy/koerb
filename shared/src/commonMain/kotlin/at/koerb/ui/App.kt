@@ -260,7 +260,7 @@ private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, on
                     best == null -> Text(notFoundSentence(chainResult.chain), style = MaterialTheme.typography.bodySmall)
                     else -> OfferCard(
                         best.offer,
-                        note = matchNote(best, chainResult === winner, sizeKnown = comparison.reference?.quantity != null),
+                        note = matchNote(best, chainResult === winner, sizeKnown = comparison.reference?.quantity != null, unsure = chainResult.unsure),
                         inBasket = best.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                     )
@@ -273,9 +273,10 @@ private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, on
     }
 }
 
-private fun matchNote(match: Match, cheapest: Boolean, sizeKnown: Boolean): String = buildString {
+private fun matchNote(match: Match, cheapest: Boolean, sizeKnown: Boolean, unsure: Boolean): String = buildString {
     if (cheapest) append("★ am günstigsten · ")
     append(if (match.sameGtin) "gleicher Barcode" else "Übereinstimmung ${(match.score * 100).toInt()} %")
+    if (unsure) append(" · unsicher, bitte prüfen")
     if (sizeKnown && !match.sameSize && match.offer.product.quantity != null) append(" · andere Größe")
 }
 

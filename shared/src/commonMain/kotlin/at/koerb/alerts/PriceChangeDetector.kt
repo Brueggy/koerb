@@ -93,7 +93,7 @@ class PriceChangeDetector(private val missesBeforeUnavailable: Int = 2) {
         val target = item.targetPrice
         fun reached(snapshot: PriceSnapshot) = target != null && snapshot.bestItemPrice <= target
         val targetEvent = if (target != null && reached(current)) {
-            PriceEvent.TargetReached(item, current.bestItemPrice, target, current.multiBuy.takeIf { current.price > target })
+            PriceEvent.TargetReached(item, current.bestItemPrice, target, current.multiBuy?.takeIf { current.price > target || it.singlePriceUnknown })
         } else {
             null
         }

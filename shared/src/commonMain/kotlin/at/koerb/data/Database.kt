@@ -51,6 +51,8 @@ data class PriceObservationEntity(
     val available: Boolean,
     val observedAtEpochMs: Long,
     val lastSeenAtEpochMs: Long,
+    /** The last day of the offer (epoch day), where the shop says so. */
+    val validUntilEpochDay: Long? = null,
 )
 
 @Entity(tableName = "basket_items")
@@ -289,6 +291,19 @@ interface KoerbDao {
     @Query("DELETE FROM imported_prices WHERE productKey = :productKey")
     suspend fun deleteImportedPrices(productKey: String)
 
+    @Query("DELETE FROM history_imports WHERE productKey = :productKey")
+    suspend fun deleteHistoryImport(productKey: String)
+
+    @Query("DELETE FROM price_observations WHERE productKey = :productKey")
+    suspend fun deleteObservations(productKey: String)
+
+    @Transaction
+    suspend fun forgetPrices(productKey: String) {
+        deleteObservations(productKey)
+        deleteImportedPrices(productKey)
+        deleteHistoryImport(productKey)
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertImportedPrices(prices: List<ImportedPriceEntity>)
 
@@ -433,7 +448,7 @@ interface KoerbDao {
         AutoMigration(from = 2, to = 3), // basket_items.count
         AutoMigration(from = 3, to = 4), // sale_lines, sale_offers
         AutoMigration(from = 4, to = 5), // normal_prices
-        AutoMigration(from = 5, to = 6), // seen_prices, confirmed_names
+        AutoMigration(from = 5, to = 6), // seen_prices, confirmed_names, price_observations.validUntilEpochDay
     ],
 )
 @ConstructedBy(KoerbDatabaseConstructor::class)
