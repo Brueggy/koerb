@@ -4,7 +4,13 @@ import at.koerb.model.Cents
 import at.koerb.model.Chain
 import kotlinx.datetime.LocalDate
 
-/** What a till receipt says, as far as it could be read. */
+/**
+ * What a till receipt says, as far as it could be read.
+ *
+ * Measured on 24.12.2026 with 28 public photos (21 HOFER, 7 Lidl), text recognised on a Mac: 440 of 464 lines right and
+ * 5 wrong prices, 4 of them on one faint receipt whose sum didn't fit, 1 on a receipt without a total. None of the 75
+ * prices marked as verified was wrong. Android's text recognition hasn't been measured yet.
+ */
 data class Receipt(
     val chain: Chain,
     /** null when the photo doesn't show it. */
