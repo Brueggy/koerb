@@ -41,7 +41,12 @@ import at.koerb.compare.verdict
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.PriceScope
+import at.koerb.refresh.RefreshPolicy
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.daysUntil
+import kotlinx.datetime.todayIn
+import kotlin.time.Clock
 
 // ---------------------------------------------------------------- search results: a section per chain, or cheapest first
 
@@ -192,12 +197,21 @@ internal fun notFoundSentence(chain: Chain): String =
     listOfNotNull(chain.notFoundText.replaceFirstChar(Char::uppercase) + ".", chain.rangeNote).joinToString(" ")
 
 /** What to know about a price that you can't simply pay today; null if you can. */
-internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Boolean): String? = when {
-    scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot · Normalpreis vom ${formatDay(scope.named)}"
+internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Boolean, today: LocalDate = todayInVienna()): String? = when {
+    scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot · Normalpreis vom ${formatDay(scope.named)}" +
+        if (scope.named.daysUntil(today) > NORMAL_PRICE_AGES_AFTER_DAYS) ", kann sich geändert haben" else ""
     available -> null
     chain?.listsOnlyOffers == true -> chain.notFoundText
     else -> "derzeit nicht verfügbar"
 }
+
+/**
+ * Of HOFER's last known prices, 71 to 81 % were still right after 90 days and 57 to 71 % after 180 (its products in the
+ * Heisse Preise archive). Lidl and PENNY can't be measured like this, but there's no reason to expect better.
+ */
+private const val NORMAL_PRICE_AGES_AFTER_DAYS = 90
+
+private fun todayInVienna(): LocalDate = Clock.System.todayIn(RefreshPolicy.ZONE)
 
 @Composable
 private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {

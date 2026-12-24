@@ -23,8 +23,8 @@ import kotlin.time.Clock
  *  - Penny's website lists only about 450 products, mostly the current weekly offers, so many searches find
  *    nothing even though the store sells the product.
  *  - Everything on sale: GET /api/product-discovery/categories/[OFFERS_CATEGORY]/products?page=&pageSize= ("Alle
- *    Angebote": this week, the coming weeks and past ones). Körb hasn't sent this one yet. The category's name is
- *    from a public project (July 2026), the form of the call from BILLA's category capture.
+ *    Angebote": this week, the coming weeks and past ones). The category's name is from a public project (July 2026),
+ *    the form of the call from BILLA's category capture. Tried on the phone on 23.12.2026: 430 offers.
  *  - price.validityStart in the future: an offer of a coming week, which can't be bought yet.
  */
 class PennySource(

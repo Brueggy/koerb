@@ -126,6 +126,16 @@ Assumptions I made. Change them if they're wrong:
 - **Offers only for Lidl Plus users** (28 of 246 in the copy of 10.11.2026) have no ordinary price in the answer. They now show, marked "nur mit Lidl Plus". Where they name the single price ("Einzeln = 2.99"), that is the price, because everyone pays it. The struck-through price there can be the manufacturer's without saying so, so it isn't used.
 - **The usual pack next to a bigger one on offer** ("Sortimentsprodukt: 10 Stk. = 2.66") becomes a normal price of its own. It is never counted as an offer.
 
+- A normal price older than 90 days says "kann sich geändert haben" (24.12.2026): of HOFER's last known prices only 71 to 81 % were still right after that time.
+
+**Six ways to a price for everything HOFER, Lidl and PENNY sell (looked into on 23./24.12.2026, from public pages, saved copies and other projects' code; nothing was sent to the shops):**
+- **The shops' own services.** Best lead: the catalogue behind the Lidl Plus app (`product-catalog.lidlplus.com`), which gives the whole range of one store with prices and without a login, as [another project](https://github.com/madgIitch/What-s-in-my-fridge-/blob/main/docs/lidl_catalog_api_research.md) describes it for Spain. Undocumented, its terms are unread, and nobody shows it for Austria: **to be tried only with the user's yes**, three requests from the phone. HOFER's site lists about 1,230 to 1,280 products. PENNY's list of its whole range (`penny.at/api/products`) has been gone since 14.10.2025; its site shows mostly offers.
+- **Flyers.** The normal price is printed next to 15 of 25 HOFER offers and could be read from the pictures. Still only for products on offer, and the flyer sites' terms are unclear or forbid it (marktguru §4e): ask first.
+- **Open and official data.** Nothing from the last 12 months for the seven branded test products. Open Prices (Open Food Facts) would suit as a place to share receipt prices among users.
+- **Price services and delivery.** None has normal prices of all three. foodora lists PENNY's but turns bots away: only with its permission.
+- **Calculating prices.** Not good enough to pass for real prices, so not built. It did show how fast a known price gets old, see above.
+- **Photos of receipts and shelf labels.** Works in a prototype, on branch `receipt-scan`: with public photos of HOFER and Lidl, none of the 75 receipt prices and 18 label prices that it called verified was wrong. Text was recognised on the Mac; Android's recogniser hasn't been tried, and there was no PENNY receipt. No screens yet. **Whether to build it is the user's decision**, because somebody has to take the photos.
+
 **Next release:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
 How the app behaves toward the chains:

@@ -207,7 +207,7 @@ class NormalPriceTest {
         clock.now += 4.days
         val hit = SearchService(sources, repository).search("monster ultra white").first { it.chain == Chain.PENNY }.offers.single()
         assertEquals(Cents(169), hit.price)
-        assertEquals("derzeit nicht im Angebot · Normalpreis vom 19.12.2026", availabilityNote(Chain.PENNY, hit.scope, hit.available))
+        assertEquals("derzeit nicht im Angebot · Normalpreis vom 19.12.2026", availabilityNote(Chain.PENNY, hit.scope, hit.available, today = LocalDate(2026, 12, 23)))
     }
 
     @Test fun aShopThatDoesNotAnswerIsLeftAlone() = runTest {
@@ -257,7 +257,7 @@ class NormalPriceTest {
         assertEquals(Cents(169), hit.price)
         assertFalse(hit.isPromo)
         assertTrue(hit.available)
-        assertEquals("derzeit nicht im Angebot · Normalpreis vom 19.12.2026", availabilityNote(Chain.LIDL, hit.scope, hit.available))
+        assertEquals("derzeit nicht im Angebot · Normalpreis vom 19.12.2026", availabilityNote(Chain.LIDL, hit.scope, hit.available, today = LocalDate(2026, 12, 23)))
         assertTrue(lidlHits("milch").run { offers.isEmpty() && similar.isEmpty() })
         assertTrue(lidlHits("0,5").offers.isEmpty()) // fits everything
         assertEquals(1, lidlHits("monster energy white dose").similar.size)
@@ -310,7 +310,9 @@ class NormalPriceTest {
         suspend fun hits() = search.search("monster ultra white").first { it.chain == Chain.LIDL }.offers
         val known = hits().single()
         assertEquals(Cents(169), known.price)
-        assertEquals("derzeit nicht im Angebot · Normalpreis vom 06.10.2026", availabilityNote(Chain.LIDL, known.scope, known.available))
+        val note = "derzeit nicht im Angebot · Normalpreis vom 06.10.2026"
+        assertEquals(note, availabilityNote(Chain.LIDL, known.scope, known.available, today = LocalDate(2027, 1, 4)))
+        assertEquals("$note, kann sich geändert haben", availabilityNote(Chain.LIDL, known.scope, known.available, today = LocalDate(2027, 1, 5)))
         val match = PriceCompareService(search).compare(billaCan).chains.first { it.chain == Chain.LIDL }.match!!
         assertEquals(Cents(169) to false, match.offer.price to match.certain)
         assertTrue(repository.normalPrices(Chain.BILLA).isEmpty())
