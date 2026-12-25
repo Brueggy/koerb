@@ -17,8 +17,8 @@ android {
         applicationId = "at.koerb"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.5.1"
 
         // Text recognition brings about 4 MB of native code per processor type. These two are what phones have.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
