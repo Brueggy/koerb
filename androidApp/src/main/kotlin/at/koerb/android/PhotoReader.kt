@@ -38,7 +38,8 @@ import kotlin.time.Clock
  * Körb's cache; it is deleted as soon as it has been read. The photo and its text stay
  * on the phone; ML Kit itself reports usage and performance to Google, without them.
  *
- * Not tried on a phone yet (24.12.2026): the parsing was measured with text recognised on a Mac.
+ * Tried on a phone (25.12.2026) with a receipt drawn in memory, not with a real photo yet: the parsing was measured with
+ * text recognised on a Mac.
  */
 object PhotoReader {
     /** Enough for the small print of a long receipt: about 50 pixels per line with 60 lines. Bigger pictures cost memory. */

@@ -249,7 +249,8 @@ object ReceiptParser {
 
     // --- date ---
 
-    private val numeric = Regex("""(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})(?!\d)""")
+    /** The phone's text recognition puts in a stray comma now and then ("25.12.,2026"). */
+    private val numeric = Regex("""(?<![\d.,])(\d{1,2})[.,]{1,2}(\d{1,2})[.,]{1,2}(\d{4}|\d{2})(?!\d)""")
     private val compact = Regex("""(?<!\d)(20\d{2})(\d{2})(\d{2})\s+\d{6}(?!\d)""")
     private val title = Regex("""^(\d{1,2})\.\s*(\p{L}{3,9})(?:\s+(\d{4}))?$""")
     private val validity = Regex("""\b(?:gültig|bis|von|vom|ab)\b""", RegexOption.IGNORE_CASE)

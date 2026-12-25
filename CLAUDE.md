@@ -8,6 +8,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 ./gradlew :shared:testAndroidHostTest   # shared unit tests (JVM)
 ./gradlew :androidApp:lintDebug         # must stay at 0 errors
 ./gradlew :androidApp:assembleDebug     # APK -> androidApp/build/outputs/apk/debug/
+./gradlew :androidApp:assembleRelease   # the one to publish: shrunk by R8, same signing key
 ```
 
 - JDK 17. `ANDROID_HOME` points to the Homebrew command-line tools; AGP downloads missing SDK platforms itself.
@@ -15,6 +16,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - If dependency downloads fail with DNS errors ("nodename nor servname"), a long-running Gradle daemon is holding a stale lookup: retry with `--no-daemon`.
 - If Kotlin's incremental compiler crashes ("FqNames can't be derived from DirtyData"), add `-Pkotlin.incremental=false`. Old test results stay behind after such a crash, so look at their date.
 - `HeissePreiseLiveArchiveTest` runs only with `KOERB_HP_ARCHIVE=/path/latest-canonical.tar.gz` (download it with `gh release download --repo falknerdominik/heisse-preise-data --pattern latest-canonical.tar.gz`, 17.7 MB). It checks the import against the real archive.
+- Releases are the shrunk release build (since the version after 0.5.0). R8 problems show up only there, so try that APK on the phone before publishing. It isn't debuggable: `run-as` (reading or restoring the app's data) works only with the debug build. Both have the same key, so one installs over the other.
 - iOS targets are declared but need Xcode, which isn't installed yet (Phase 6). Don't run iOS tasks.
 
 ## Layout

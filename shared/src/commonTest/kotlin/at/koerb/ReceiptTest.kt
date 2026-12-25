@@ -334,6 +334,14 @@ class ReceiptTest {
         assertEquals(LocalDate(2025, 1, 3), date("3. Jänner 2025"))
     }
 
+    /** "25.12.,2026" is what the phone read from a clean receipt. */
+    @Test fun strayCommasInTheDate() {
+        listOf("20.12.,2026", "20,12.2026", "20.12,26").forEach { read ->
+            assertEquals(LocalDate(2026, 12, 20), read(hofer.replace("20.12.2026/", read))?.date, read)
+        }
+        assertNull(read(hofer.replace("20.12.2026/", "A 10,00 1,08 26"))?.date)
+    }
+
     @Test fun openingHoursInTheHeaderAreNoDate() {
         val receipt = assertNotNull(read("Vom 22.12.2026 - 02.01.2027 haben wir länger offen\n" + hofer.trimIndent().replace("20.12.2026/", "")))
         assertNull(receipt.date)

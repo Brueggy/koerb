@@ -43,7 +43,8 @@ Requirements: JDK 17 and the Android SDK (`ANDROID_HOME`). Gradle downloads miss
 
 ```bash
 ./gradlew :shared:testAndroidHostTest   # unit tests
-./gradlew :androidApp:assembleDebug     # APK -> androidApp/build/outputs/apk/debug/
+./gradlew :androidApp:assembleDebug     # for development; APK -> androidApp/build/outputs/apk/debug/
+./gradlew :androidApp:assembleRelease   # what gets published: 25 MB instead of 41; APK -> androidApp/build/outputs/apk/release/
 ```
 
 Code layout and conventions are in [CLAUDE.md](CLAUDE.md). The plan, decisions, data sources and roadmap are in [PLAN.md](PLAN.md).

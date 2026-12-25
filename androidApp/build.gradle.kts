@@ -35,7 +35,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 leaves out code and resources nothing uses: about half the download. See proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Phase 5: real signing config for friends' builds. Until then release uses the debug key.
             signingConfig = signingConfigs.getByName("debug")
         }
