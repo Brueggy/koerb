@@ -11,6 +11,9 @@ enum class BaseUnit(val label: String, val unitPriceBasis: String, val basisAmou
 }
 
 data class Quantity(val amount: Double, val unit: BaseUnit) {
+    /** 3 x 0,2 l are 600 ml, not 600.0000000000001 as computed. */
+    fun tidy(): Quantity = copy(amount = amount.toThousandths())
+
     /** Grundpreis (price per kg / l / Stk), or null if the amount is unusable. */
     fun unitPrice(price: Cents): UnitPrice? {
         if (amount <= 0.0) return null
@@ -36,10 +39,13 @@ data class Quantity(val amount: Double, val unit: BaseUnit) {
             unit == BaseUnit.MILLILITER && amount >= 1000 -> amount / 1000 to "l"
             else -> amount to unit.label
         }
-        val number = if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString().replace('.', ',')
+        val rounded = value.toThousandths()
+        val number = if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString() else rounded.toString().replace('.', ',')
         return "$number $unitLabel"
     }
 }
+
+private fun Double.toThousandths(): Double = (this * 1000).roundToLong() / 1000.0
 
 data class UnitPrice(val price: Cents, val basis: String) {
     fun format(): String = "${price.format()}/$basis"
@@ -109,7 +115,7 @@ object QuantityParser {
     /** Builds a quantity from an amount and a raw unit string as delivered by an API ("kg", "Stk", ...). dm rounds a lipstick to "0 kg". */
     fun of(amount: Double, rawUnit: String): Quantity? {
         val (unit, factor) = units[rawUnit.trim().trimEnd('.').lowercase()] ?: return null
-        return Quantity(amount * factor, unit).takeIf { it.amount > 0.0 }
+        return Quantity(amount * factor, unit).tidy().takeIf { it.amount > 0.0 }
     }
 
     private fun String.toNumber(): Double? = replace(',', '.').toDoubleOrNull()

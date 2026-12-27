@@ -138,7 +138,7 @@ class AllStoresTest {
         val food = OpenFoodFactsClient(HttpClient(MockEngine { respond("""{"status":1,"product":{"product_name":"Schartner Bombe Kirsche","brands":"Schartner Bombe","quantity":"330 ml"}}""") }))
         val shops = listOf(shop(Chain.BILLA, orange), shop(Chain.SPAR, kirsche, orange))
         val scan = ScanCompareService(SearchService(shops.associateBy { it.chain }, repository), food).compare("9000331612345")
-        assertNull(scan.winner) // only SPAR has it, so there is nothing to compare
+        assertEquals(emptySet(), scan.winners) // only SPAR has it, so there is nothing to compare
         assertEquals(kirsche, scan.chains.first { it.chain == Chain.SPAR }.best?.offer)
         val billa = scan.chains.first { it.chain == Chain.BILLA }
         assertTrue(orange in (listOfNotNull(billa.best) + billa.alternatives).map { it.offer }) // still shown

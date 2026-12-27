@@ -56,17 +56,24 @@ class CachedSource(
 
     override suspend fun salesPage(region: RegionContext, page: Int): SearchPage = mutex.withLock { askShop { inner.salesPage(region, page) } }
 
-    override suspend fun refresh(products: List<Product>, region: RegionContext): Map<ProductKey, RefreshResult> = mutex.withLock {
-        val results = askShop { inner.refresh(products, region) }
-        results.values.filterIsInstance<RefreshResult.Failed>().firstOrNull { it.pause != null }?.let { startPause(it.pause!!, it.reason) }
-        results
+    /** A check of many products takes a while: searches go in between, at the shop's pace (PoliteGate), instead of waiting for its end. */
+    override suspend fun refresh(products: List<Product>, region: RegionContext): Map<ProductKey, RefreshResult> {
+        mutex.withLock { checkPause() }
+        val results = inner.refresh(products, region)
+        results.values.filterIsInstance<RefreshResult.Failed>().firstOrNull { it.pause != null }?.let { mutex.withLock { startPause(it.pause!!, it.reason) } }
+        return results
+    }
+
+    private fun checkPause() {
+        pause?.let { p ->
+            // longer than any pause: the phone's clock was set back
+            if (clock.now() < p.until && p.until - clock.now() <= MAX_PAUSE) throw ShopPausedException("${p.reason.substringBefore(',')}, Körb fragt erst ab ${timeOfDay(p.until)} wieder")
+            pause = null
+        }
     }
 
     private suspend fun <T> askShop(block: suspend () -> T): T {
-        pause?.let { p ->
-            if (clock.now() < p.until) throw ShopPausedException("${p.reason.substringBefore(',')}, Körb fragt erst ab ${timeOfDay(p.until)} wieder")
-            pause = null
-        }
+        checkPause()
         return try {
             block()
         } catch (e: CancellationException) {

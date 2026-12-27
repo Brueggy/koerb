@@ -33,7 +33,7 @@ object RefreshPolicy {
         return if (now >= todayStart) todayStart else LocalDateTime(date.minus(1, DateTimeUnit.DAY), DAY_STARTS_AT).toInstant(zone)
     }
 
-    /** True if no successful refresh happened yet in the current refresh day. */
+    /** True if no successful refresh happened yet in the current refresh day. One in the future means that the phone's clock was set back. */
     fun isRefreshDue(lastSuccess: Instant?, now: Instant, zone: TimeZone = ZONE): Boolean =
-        lastSuccess == null || lastSuccess < refreshDayStart(now, zone)
+        lastSuccess == null || lastSuccess > now || lastSuccess < refreshDayStart(now, zone)
 }

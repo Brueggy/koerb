@@ -48,7 +48,7 @@ private class ImageGate(private val clock: Clock) {
     suspend fun pass(host: String, load: suspend () -> HttpClientCall): HttpClientCall {
         val server = lock.withLock { servers.getOrPut(host) { Server() } }
         return server.permits.withPermit {
-            server.pausedUntil?.let { if (clock.now() < it) throw IOException("pictures from $host are paused") }
+            server.pausedUntil?.let { if (clock.now() < it && it - clock.now() <= 1.hours) throw IOException("pictures from $host are paused") }
             load().also { if (it.response.status.value in REFUSED) server.pausedUntil = clock.now() + 1.hours }
         }
     }

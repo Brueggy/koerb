@@ -64,7 +64,8 @@ class PoliteGate(private val minGap: Duration = 1.seconds, private val clock: Cl
     suspend fun <T> pass(block: suspend () -> T): T = mutex.withLock {
         last?.let { previous ->
             val wait = minGap - (clock.now() - previous)
-            if (wait.isPositive()) delay(wait)
+            // at most the gap itself: "previous" lies in the future after the phone's clock was set back
+            if (wait.isPositive()) delay(minOf(wait, minGap))
         }
         try {
             block()
@@ -110,7 +111,7 @@ internal fun shopPause(e: Throwable): Duration? {
 }
 
 private val MIN_PAUSE = 5.minutes
-private val MAX_PAUSE = 1.hours
+internal val MAX_PAUSE = 1.hours
 
 /**
  * Short German text for a failed shop request, shown next to the chain's name ("Lidl – lehnt die Anfrage

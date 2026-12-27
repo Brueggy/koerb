@@ -57,23 +57,28 @@ object DailyAlarm {
 object RefreshWork {
     private const val UNIQUE_NAME = "basket-refresh"
 
-    fun enqueueNow(context: Context) {
+    /**
+     * [byUser]: starts at once, even if a second attempt is waiting for its time. A check that is running already goes on.
+     */
+    fun enqueueNow(context: Context, byUser: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<PriceRefreshWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.KEEP, request)
+        val policy = if (byUser && !context.koerb.refresher.isRunning.value) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, policy, request)
     }
 }
 
 class PriceRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val report = applicationContext.koerb.refresher.refresh()
-        NotificationComposer.compose(report.events)?.let { Notifications.showPriceChanges(applicationContext, it) }
+        val report = applicationContext.koerb.refresher.refresh(onlyFailed = runAttemptCount > 0)
+        NotificationComposer.compose(report.events)?.let { Notifications.showPriceChanges(applicationContext, it, runAttemptCount) }
         DailyAlarm.schedule(applicationContext)
         HistoryWork.enqueueIfDue(applicationContext)
         SalesWork.enqueueIfDue(applicationContext)
+        // after 1, 2 and 4 minutes: longer in all than the pause after a refusal
         return if (report.shouldRetry && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
     }
 

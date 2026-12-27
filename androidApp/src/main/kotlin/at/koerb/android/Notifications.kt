@@ -23,7 +23,13 @@ object Notifications {
     private const val ID_PRICES = 1
     private const val ID_REFRESH = 2
     private const val ID_SALES = 3
+    /** Later attempts of a check get a notification of their own, starting here. */
+    private const val ID_MORE_PRICES = 10
     private const val MAX_LINES = 6
+
+    /** Actions of [MainActivity]'s intent. */
+    const val SHOW_BASKET = "at.koerb.SHOW_BASKET"
+    const val SHOW_SALES = "at.koerb.SHOW_SALES"
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -44,13 +50,20 @@ object Notifications {
         )
     }
 
-    fun showPriceChanges(context: Context, content: NotificationContent) = show(context, content, CHANNEL_PRICES, ID_PRICES)
+    /** Switched off for the app, or for the price changes alone. */
+    fun areAllowed(context: Context): Boolean = NotificationManagerCompat.from(context).let { manager ->
+        manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_PRICES)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** [attempt]: a later attempt reports other shops than the first, so it doesn't replace that notification. */
+    fun showPriceChanges(context: Context, content: NotificationContent, attempt: Int) =
+        show(context, content, CHANNEL_PRICES, if (attempt == 0) ID_PRICES else ID_MORE_PRICES + attempt, SHOW_BASKET)
 
     /** [attempt]: a second attempt reports other brands than the first, so it gets a notification of its own. */
-    fun showNewSales(context: Context, content: NotificationContent, attempt: Int) = show(context, content, CHANNEL_SALES, ID_SALES + attempt)
+    fun showNewSales(context: Context, content: NotificationContent, attempt: Int) = show(context, content, CHANNEL_SALES, ID_SALES + attempt, SHOW_SALES)
 
     @SuppressLint("MissingPermission") // checked below
-    private fun show(context: Context, content: NotificationContent, channel: String, id: Int) {
+    private fun show(context: Context, content: NotificationContent, channel: String, id: Int, action: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -59,7 +72,7 @@ object Notifications {
         val open = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
         val style = NotificationCompat.InboxStyle()

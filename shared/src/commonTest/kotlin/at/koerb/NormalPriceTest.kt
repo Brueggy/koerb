@@ -343,7 +343,7 @@ class NormalPriceTest {
         val scan = ScanCompareService(search, openFoodFacts).compare("5060337500401")
         val best = scan.chains.first { it.chain == Chain.LIDL }.best!!.offer
         assertEquals(Cents(169) to true, best.price to best.isNormalPrice)
-        assertEquals(Chain.LIDL, scan.winner?.chain)
+        assertEquals(setOf(Chain.LIDL), scan.winners)
     }
 
     @Test fun inTheBasketTheNormalPriceFollowsTheOffer() = runTest {

@@ -158,6 +158,16 @@ Assumptions I made. Change them if they're wrong:
 - **Calculating prices.** Not good enough to pass for real prices, so not built. It did show how fast a known price gets old, see above.
 - **Photos of receipts and shelf labels.** The only way that covers everything the stores sell. Built, see above; the first prototype is on branch `receipt-scan`.
 
+**A look through the whole app (27.12.2026, not released yet, not tried on a phone):** found by reading all of the code, fixed with tests (`RobustnessTest`), screens drawn on the Mac.
+- **Search:** every shop shows up as soon as it answers, instead of after the slowest one (up to 20 s); "Es fehlt noch: …" names the rest. It goes on while a comparison is open. The work is off the main thread.
+- **Daily check:** shops are asked side by side. If some don't answer, only what's missing is asked for again after 1, 2 and 4 minutes (until now: not before the next day, unless every shop failed). A search no longer waits for a running check. "Jetzt prüfen" shows that it runs, starts at once even while a second attempt is waiting, and says when there's no connection.
+- **Phone clock set back:** requests, the daily check and the archive import no longer stop until the old time is reached again.
+- **Barcode:** when the scanner can't open (still loading, no Play services), the app says so. A barcode number typed into the search is looked up like a scanned one. Scans count multi-buy deals and show ties, like the other comparisons.
+- **Permissions:** Korb and Einstellungen say when notifications are off, and Einstellungen when Android may delay 07:15, each with a button to the phone's setting.
+- **Notifications** open Korb or Aktionen, not the search.
+- **Einstellungen:** the field for a BILLA store number is gone, because no working number is known and a wrong one finds nothing; a number entered earlier can be removed. "Jetzt laden" is only active when there's something to load.
+- **Small things:** "3 x 0,2 l" was shown as 600,0000000000001 ml; "österreichweit" on every card is gone, and MPREIS says that prices can differ between its stores.
+
 **Later:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
 How the app behaves toward the chains:
@@ -176,7 +186,7 @@ Expect roughly 20–100 requests per phone per day.
   - **Billa:** a reference store per Bundesland. Default is a store in the Landeshauptstadt, and you can pick your own store. This needs Billa's store-list endpoint (Phase 1).
   - **Every other chain:** national price, labelled "österreichweit".
 - **Basket comparison** only uses chains that are visible in your Bundesland.
-- Every price shows where it applies, e.g. "Filiale Graz Annenstraße" or "österreichweit".
+- A price that isn't the same everywhere says so, e.g. "Filiale Graz Annenstraße" or "kann je Filiale abweichen".
 
 ### Barcode scan and price comparison
 
@@ -188,7 +198,7 @@ Expect roughly 20–100 requests per phone per day.
    - below 35 % it says "Kein passendes Produkt gefunden" instead of guessing.
 4. The result shows one card per chain with a match score and up to two "ähnlich" alternatives (e.g. the chain's own brand). **★ am günstigsten** compares the price per kg / l / Stk, so a bigger pack isn't penalised. Each card has "+ Korb".
 
-Phase 2 adds typing the EAN by hand (for phones without Play services) and remembers which chain product you confirmed for a barcode, so the next scan is exact.
+The number can also be typed into the search field (for phones without Play services). Still open: remembering which chain product you confirmed for a barcode, so that the next scan is exact.
 
 ## 5. Architecture
 

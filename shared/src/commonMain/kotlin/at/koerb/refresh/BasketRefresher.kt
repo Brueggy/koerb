@@ -11,11 +11,17 @@ import at.koerb.data.toSnapshot
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
+import at.koerb.model.ProductKey
 import at.koerb.model.RegionContext
 import at.koerb.receipt.PhotoProducts
 import at.koerb.sources.ChainSource
 import at.koerb.sources.RefreshResult
 import at.koerb.sources.shopErrorText
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.toLocalDateTime
@@ -30,8 +36,8 @@ data class RefreshReport(
     /** Chains in the basket that have no adapter (yet). */
     val unsupportedChains: Set<Chain>,
 ) {
-    /** Nothing could be checked although there was something to check: worth a retry. */
-    val shouldRetry: Boolean get() = checked == 0 && failedChains.isNotEmpty()
+    /** Some shops didn't answer: worth another try, with only those ([BasketRefresher.refresh] with `onlyFailed`). */
+    val shouldRetry: Boolean get() = failedChains.isNotEmpty()
 }
 
 /** Checks every basket item against its chain and turns changes into [PriceEvent]s. Platform-independent. */
@@ -43,29 +49,54 @@ class BasketRefresher(
     private val missesBeforeUnavailable: Int = 2,
 ) {
     private val mutex = Mutex()
+    private val running = MutableStateFlow(false)
 
-    suspend fun refresh(): RefreshReport = mutex.withLock {
+    /** A check is under way, whoever started it. */
+    val isRunning: StateFlow<Boolean> = running.asStateFlow()
+
+    /** Products that the last check got no answer for; null if this process hasn't checked yet. */
+    private var unanswered: Set<String>? = null
+
+    /** [onlyFailed]: only what the shops didn't answer for in the last check. */
+    suspend fun refresh(onlyFailed: Boolean = false): RefreshReport = mutex.withLock {
+        running.value = true
+        try {
+            check(onlyFailed)
+        } finally {
+            running.value = false
+        }
+    }
+
+    private suspend fun check(onlyFailed: Boolean): RefreshReport {
         val startedAt = clock.now()
         val region = repository.regionContext()
-        val entries = repository.basketSnapshot()
+        val entries = repository.basketSnapshot().let { all ->
+            if (!onlyFailed) return@let all
+            val keys = unanswered
+            val failedBefore = repository.refreshProblems()?.byChain.orEmpty()
+            all.filter { if (keys != null) it.item.productKey in keys else it.product.key.chain.name in failedBefore }
+        }
         val events = mutableListOf<PriceEvent>()
         val failed = mutableMapOf<Chain, String>()
         val unsupported = mutableSetOf<Chain>()
+        val noAnswer = mutableSetOf<String>()
         var checked = 0
 
-        for ((chain, chainEntries) in entries.groupBy { it.product.key.chain }) {
-            val source = sources[chain]
-            if (source == null) {
+        // the shops answer side by side, each at its own pace; what they said is then gone through one by one
+        val byChain = entries.groupBy { it.product.key.chain }
+        val answers = coroutineScope {
+            byChain.mapNotNull { (chain, chainEntries) -> sources[chain]?.let { chain to async { ask(it, chainEntries.map { entry -> entry.product }, region) } } }
+                .map { (chain, answer) -> chain to answer.await() }.toMap()
+        }
+        for ((chain, chainEntries) in byChain) {
+            val answer = answers[chain]
+            if (answer == null) {
                 unsupported += chain
                 continue
             }
-            val results = try {
-                val (own, listed) = chainEntries.map { it.product }.partition { PhotoProducts.isOwnKey(it.key) }
-                (if (listed.isEmpty()) emptyMap() else source.refresh(listed, region)) + own.associate { it.key to findOnline(source, it, region) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            val results = answer.getOrElse { e ->
                 failed[chain] = shopErrorText(e)
+                noAnswer += chainEntries.map { it.item.productKey }
                 continue
             }
 
@@ -114,14 +145,27 @@ class BasketRefresher(
                             if (counted == missesBeforeUnavailable) repository.recordUnavailable(key)
                         }
                     }
-                    is RefreshResult.Failed -> failed[chain] = result.reason
+                    is RefreshResult.Failed -> {
+                        failed[chain] = result.reason
+                        noAnswer += key
+                    }
                 }
             }
         }
 
-        if (checked > 0 || entries.isEmpty()) repository.setLastSuccessfulRefresh(clock.now())
+        if (checked > 0 || failed.isEmpty()) repository.setLastSuccessfulRefresh(clock.now())
         repository.setRefreshProblems(startedAt, failed)
-        RefreshReport(events, checked, failed, unsupported)
+        unanswered = noAnswer
+        return RefreshReport(events, checked, failed, unsupported)
+    }
+
+    private suspend fun ask(source: ChainSource, products: List<Product>, region: RegionContext): Result<Map<ProductKey, RefreshResult>> = try {
+        val (own, listed) = products.partition { PhotoProducts.isOwnKey(it.key) }
+        Result.success((if (listed.isEmpty()) emptyMap() else source.refresh(listed, region)) + own.associate { it.key to findOnline(source, it, region) })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     private val BasketEntry.hasRememberedPrice: Boolean get() = latest?.priceScope()?.rememberedFrom != null

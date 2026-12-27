@@ -24,6 +24,7 @@ import at.koerb.receipt.ReceiptCountry
 import at.koerb.receipt.ReceiptNameMatcher
 import at.koerb.receipt.Suggestion
 import at.koerb.sales.SalesReport
+import at.koerb.scan.barcodeIn
 import at.koerb.scan.ScanComparison
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,10 +36,18 @@ import kotlin.coroutines.cancellation.CancellationException
 // State that must outlive its screen: switching tabs, rotating the phone or leaving the app with the back gesture
 // throws the screen away. AppContainer keeps these models for as long as the app's process lives.
 
+internal enum class Tab(val label: String, val icon: String) {
+    SEARCH("Suche", "🔍"),
+    BASKET("Korb", "🧺"),
+    SALES("Aktionen", "🏷️"),
+    SETTINGS("Einstellungen", "⚙️"),
+}
+
 internal sealed interface SearchState {
     data object Idle : SearchState
     data object Loading : SearchState
-    data class Results(val results: List<ChainSearchResult>) : SearchState
+    /** [waiting]: chains that haven't answered yet. */
+    data class Results(val results: List<ChainSearchResult>, val waiting: Set<Chain> = emptySet()) : SearchState
     data class Comparison(val comparison: ScanComparison) : SearchState
     data class Compare(val comparison: ProductComparison) : SearchState
     data class Failed(val message: String) : SearchState
@@ -47,7 +56,7 @@ internal sealed interface SearchState {
 /** The search tab: query, results (with their scroll position) and the comparison opened from them. */
 internal class SearchModel(
     private val scope: CoroutineScope,
-    private val searchAll: suspend (String) -> List<ChainSearchResult>,
+    private val searchAll: suspend (query: String, onUpdate: suspend (List<ChainSearchResult>, Set<Chain>) -> Unit) -> List<ChainSearchResult>,
     private val compareOffer: suspend (Offer) -> ProductComparison,
     private val compareBarcode: suspend (String) -> ScanComparison,
 ) {
@@ -68,9 +77,22 @@ internal class SearchModel(
     var listState by mutableStateOf(LazyListState())
         private set
 
+    /** What the user should know, such as that the scanner didn't open. */
+    var hint by mutableStateOf<String?>(null)
+        private set
+
     private var lastResults: SearchState.Results? = null
     private var lastQuery = ""
-    private var job: Job? = null
+
+    /** The search itself goes on while the user looks at a comparison. */
+    private var searchJob: Job? = null
+    private var besideJob: Job? = null
+
+    /** A comparison is open or loading, so new results stay in the background. */
+    private var beside = false
+
+    /** Sections the user opened or closed since the search. */
+    private var byHand = emptySet<Chain>()
 
     val canSearch: Boolean get() = query.isNotBlank() && state != SearchState.Loading
 
@@ -79,30 +101,53 @@ internal class SearchModel(
 
     fun submit() {
         if (!canSearch) return
-        showAll = emptySet()
         val asked = query.trim()
-        run {
-            SearchState.Results(searchAll(asked)).also {
-                lastResults = it
-                lastQuery = asked
-                collapsed = it.results.closedAtFirst()
+        barcodeIn(asked)?.let { return scanned(it) }
+        showAll = emptySet()
+        var started = false
+        find(asked) { results ->
+            if (!started) {
+                started = true
+                byHand = emptySet()
                 listState = LazyListState()
+            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                // The list would hold on to the shop that is at the top now, and hide one that comes in above it. Further
+                // down, that is right: nothing moves away under the finger.
+                listState.requestScrollToItem(0)
+            }
+            collapsed = results.results.closedAtFirst() - byHand + (collapsed intersect byHand)
+        }
+    }
+
+    fun compare(offer: Offer) = beside { SearchState.Compare(compareOffer(offer)) }
+
+    fun scanned(code: String) = beside { SearchState.Comparison(compareBarcode(code)) }
+
+    /** [read] opens the camera scanner. Not tied to the screen, which may be thrown away meanwhile. */
+    fun scan(read: suspend () -> String?) {
+        hint = null
+        scope.launch {
+            try {
+                read()?.let(::scanned)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                hint = SCANNER_MISSING
             }
         }
     }
 
-    fun compare(offer: Offer) = run { SearchState.Compare(compareOffer(offer)) }
-
-    fun scanned(code: String) = run { SearchState.Comparison(compareBarcode(code)) }
-
     /** To the last results, stopping whatever is loading. */
     fun back() {
-        job?.cancel()
+        besideJob?.cancel()
+        if (!beside && state == SearchState.Loading) searchJob?.cancel()
+        beside = false
         state = lastResults ?: SearchState.Idle
     }
 
     /** Results from another Bundesland or store don't count any more; the query stays. */
     fun forgetResults() {
+        searchJob?.cancel()
         lastResults = null
         back()
     }
@@ -110,10 +155,38 @@ internal class SearchModel(
     /** The same search again, after a price was added. The shops' answers are still at hand, see CachedSource. */
     fun repeat() {
         if (lastResults == null || state !is SearchState.Results) return
-        run { SearchState.Results(searchAll(lastQuery)).also { lastResults = it } }
+        find(lastQuery) {}
+    }
+
+    private fun find(asked: String, onResults: (SearchState.Results) -> Unit) {
+        searchJob?.cancel()
+        besideJob?.cancel()
+        beside = false
+        hint = null
+        state = SearchState.Loading
+        fun show(results: SearchState.Results) {
+            lastResults = results
+            lastQuery = asked
+            onResults(results)
+            if (!beside) state = results
+        }
+        searchJob = scope.launch {
+            try {
+                val all = searchAll(asked) { results, waiting ->
+                    // the first shops may not have it: that's nothing to show yet
+                    if (results.any { it.offers.isNotEmpty() || it.similar.isNotEmpty() }) show(SearchState.Results(results, waiting))
+                }
+                show(SearchState.Results(all))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!beside) state = SearchState.Failed(e.message ?: "Fehler")
+            }
+        }
     }
 
     fun toggleCollapsed(chain: Chain) {
+        byHand = byHand + chain
         collapsed = if (chain in collapsed) collapsed - chain else collapsed + chain
     }
 
@@ -127,10 +200,12 @@ internal class SearchModel(
         listState = LazyListState() // from the top: the cheapest
     }
 
-    private fun run(block: suspend () -> SearchState) {
-        job?.cancel()
+    private fun beside(block: suspend () -> SearchState) {
+        besideJob?.cancel()
+        beside = true
+        hint = null
         state = SearchState.Loading
-        job = scope.launch {
+        besideJob = scope.launch {
             state = try {
                 block()
             } catch (e: CancellationException) {
@@ -141,6 +216,9 @@ internal class SearchModel(
         }
     }
 }
+
+private const val SCANNER_MISSING = "Der Scanner lässt sich gerade nicht öffnen. Beim ersten Mal muss ihn das Handy noch laden, dann geht es in ein paar " +
+    "Minuten. Oder tippe die Zahl unter dem Strichcode ins Suchfeld."
 
 /** One price in the photo, and what the user has said about it so far. */
 internal data class PhotoLineState(

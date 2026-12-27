@@ -6,10 +6,11 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Google code scanner: Play services shows the camera UI, so the app needs no camera permission.
- * Phones without Play services get null (Phase 2: manual EAN entry as fallback).
+ * Throws on phones without Play services, and while these still load the scanner; the number can be typed into the search instead.
  */
 object BarcodeScanner {
     private val options = GmsBarcodeScannerOptions.Builder()
@@ -24,6 +25,6 @@ object BarcodeScanner {
         GmsBarcodeScanning.getClient(context, options).startScan()
             .addOnSuccessListener { barcode -> finish(barcode.rawValue) }
             .addOnCanceledListener { finish(null) }
-            .addOnFailureListener { finish(null) }
+            .addOnFailureListener { if (continuation.isActive) continuation.resumeWithException(it) }
     }
 }

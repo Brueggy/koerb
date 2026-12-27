@@ -170,7 +170,8 @@ internal fun HistorySourceNote(source: HistorySource) {
 @Composable
 internal fun HistoryImportSettings(container: AppContainer, platform: PlatformActions) {
     val status by remember { container.repository.observeHistoryImportStatus() }.collectAsState(initial = null)
-    var requested by remember { mutableStateOf(false) }
+    // until the import has run or failed
+    var requested by remember(status?.lastAttempt) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp)) {
         Text("Älterer Preisverlauf", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -195,8 +196,9 @@ internal fun HistoryImportSettings(container: AppContainer, platform: PlatformAc
         }
         OutlinedButton(
             onClick = { platform.requestHistoryImport(force = true); requested = true },
+            enabled = !requested && (status?.waiting ?: 0) > 0,
             modifier = Modifier.padding(top = 8.dp),
-        ) { Text(if (requested) "Wird im WLAN geladen …" else "Jetzt laden (nur WLAN)") }
+        ) { Text(if (requested) "Wird im WLAN geladen …" else if (status?.waiting == 0) "Nichts nachzuladen" else "Jetzt laden (nur WLAN)") }
     }
 }
 

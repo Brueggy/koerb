@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -169,7 +170,12 @@ private fun DayChoice(model: PhotoPricesModel) {
         FilterChip(selected = other != null, onClick = { choosing = true }, label = { Text(other?.let(::formatDay) ?: "Anderer Tag") })
     }
     if (!choosing) return
-    val state = rememberDatePickerState()
+    val state = rememberDatePickerState(
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean = LocalDate.fromEpochDays(utcTimeMillis / MILLIS_PER_DAY) <= today
+            override fun isSelectableYear(year: Int): Boolean = year <= today.year
+        },
+    )
     DatePickerDialog(
         onDismissRequest = { choosing = false },
         confirmButton = {

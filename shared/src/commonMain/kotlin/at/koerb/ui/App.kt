@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
+import at.koerb.MissingPermission
 import at.koerb.PlatformActions
 import at.koerb.data.BasketHistory
 import at.koerb.data.lineTotal
@@ -67,6 +68,7 @@ import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
 import at.koerb.model.Offer
+import at.koerb.model.PriceScope
 import at.koerb.model.SourceStatus
 import at.koerb.refresh.RefreshPolicy
 import at.koerb.scan.Match
@@ -75,19 +77,11 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.crossfade
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
-
-// Phase 0 skeleton UI: functional but plain. Phase 2 (Sonnet) turns this into the real app — see PLAN.md §8.
-
-private enum class Tab(val label: String, val icon: String) {
-    SEARCH("Suche", "🔍"),
-    BASKET("Korb", "🧺"),
-    SALES("Aktionen", "🏷️"),
-    SETTINGS("Einstellungen", "⚙️"),
-}
 
 @Composable
 fun App(container: AppContainer, platform: PlatformActions) {
@@ -100,6 +94,10 @@ fun App(container: AppContainer, platform: PlatformActions) {
     KoerbTheme {
         var tab by rememberSaveable { mutableStateOf(Tab.SEARCH) }
         platform.BackHandler(enabled = tab != Tab.SEARCH) { tab = Tab.SEARCH }
+        LaunchedEffect(container.requestedTab) {
+            container.requestedTab?.let { tab = it }
+            container.requestedTab = null
+        }
         val scope = rememberCoroutineScope()
         val snackbar = remember { SnackbarHostState() }
         // up here, so that "Rückgängig" stays while the user switches tabs
@@ -193,12 +191,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val code = platform.scanBarcode() ?: return@launch
-                        model.scanned(code)
-                    }
-                },
+                onClick = { model.scan(platform::scanBarcode) },
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 enabled = model.state != SearchState.Loading,
@@ -209,7 +202,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
                 contentPadding = PaddingValues(horizontal = 8.dp),
             ) { Text("🧾 Preis vom Foto", textAlign = TextAlign.Center) }
         }
-        message?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+        (model.hint ?: message)?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
 
         when (val s = model.state) {
             SearchState.Idle -> Text(
@@ -222,6 +215,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
             is SearchState.Failed -> Text("Fehler: ${s.message}", modifier = Modifier.padding(top = 16.dp))
             is SearchState.Results -> SearchResults(
                 s.results,
+                waiting = s.waiting,
                 inBasket = inBasket,
                 collapsed = model.collapsed,
                 onToggleCollapsed = model::toggleCollapsed,
@@ -241,7 +235,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
 
 @Composable
 private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, onToggleBasket: (Offer) -> Unit) {
-    val winner = comparison.winner
+    val winners = comparison.winners
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
         item(key = "reference") {
             val ref = comparison.reference
@@ -260,7 +254,7 @@ private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, on
                     best == null -> Text(notFoundSentence(chainResult.chain), style = MaterialTheme.typography.bodySmall)
                     else -> OfferCard(
                         best.offer,
-                        note = matchNote(best, chainResult === winner, sizeKnown = comparison.reference?.quantity != null, unsure = chainResult.unsure),
+                        note = matchNote(best, chainResult.chain in winners, sizeKnown = comparison.reference?.quantity != null, unsure = chainResult.unsure),
                         inBasket = best.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                     )
@@ -296,7 +290,7 @@ internal fun OfferCard(
             Column(Modifier.weight(1f)) {
                 Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOfNotNull(offer.product.key.chain.displayName, offer.product.quantity?.label(), offer.scope.label(), note).joinToString(" · "),
+                    listOfNotNull(offer.product.key.chain.displayName, offer.product.quantity?.label(), scopeNote(offer.product.key.chain, offer.scope), note).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (offer.isPromo || offer.promoText != null) {
@@ -341,6 +335,18 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
     val lastRefresh by remember { container.repository.observeLastSuccessfulRefresh() }.collectAsState(initial = null)
     val history by remember { container.repository.observeBasketHistory() }.collectAsState(initial = BasketHistory.EMPTY)
     val problems by remember { container.repository.observeRefreshProblems() }.collectAsState(initial = null)
+    val missing by platform.missingPermissions.collectAsState()
+    val checking by container.refresher.isRunning.collectAsState()
+    // "Jetzt prüfen" starts at once; if it doesn't, the phone is offline and Android waits
+    var asked by remember { mutableStateOf(false) }
+    var noConnection by remember { mutableStateOf(false) }
+    LaunchedEffect(asked, checking) {
+        noConnection = false
+        if (checking) asked = false
+        if (!asked) return@LaunchedEffect
+        delay(3_000)
+        noConnection = true
+    }
     val compareModel = container.basketCompareModel
     val compareState = compareModel.stateFor(rows)
     val listState = rememberLazyListState()
@@ -370,8 +376,17 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
             )
-            Button(onClick = platform::requestRefresh) { Text("Jetzt prüfen") }
+            Button(
+                onClick = {
+                    asked = true
+                    platform.requestRefresh()
+                },
+                enabled = !checking && rows.isNotEmpty(),
+            ) { Text("Jetzt prüfen") }
         }
+        if (rows.isNotEmpty() && MissingPermission.NOTIFICATIONS in missing) MissingPermissionNote(MissingPermission.NOTIFICATIONS, platform)
+        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+        if (noConnection) Text("Körb prüft, sobald das Handy eine Internetverbindung hat.", style = MaterialTheme.typography.bodySmall)
         Text("Automatisch täglich um 07:15 oder beim ersten Öffnen am Tag.", style = MaterialTheme.typography.bodySmall)
 
         if (rows.isEmpty()) {
@@ -453,9 +468,9 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
     val scope = rememberCoroutineScope()
     val stored by remember { container.repository.observeBundesland() }.collectAsState(initial = null)
     val bundesland = stored ?: KoerbRepository.DEFAULT_BUNDESLAND
-    var billaStore by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { billaStore = container.repository.storeId(Chain.BILLA).orEmpty() }
+    val missing by platform.missingPermissions.collectAsState()
+    var billaStore by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { billaStore = container.repository.storeId(Chain.BILLA) }
     fun choose(b: Bundesland) {
         if (b == bundesland) return
         scope.launch {
@@ -476,25 +491,42 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
             }
             Text("Ketten in ${bundesland.displayName}: $chains", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
-        item {
-            Column(Modifier.padding(top = 16.dp)) {
-                Text("BILLA-Filiale", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = billaStore,
-                    onValueChange = { billaStore = it; saved = false },
-                    label = { Text("Store-ID, leer = Online-Shop-Preis") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { scope.launch { container.repository.setStoreId(Chain.BILLA, billaStore); container.forgetResults(); saved = true } },
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { Text(if (saved) "Gespeichert" else "Speichern") }
-                Text("Filialauswahl nach Bundesland kommt in Phase 2.", style = MaterialTheme.typography.bodySmall)
+        // Typed in with an earlier version. BILLA's shop gives no list of stores, so there is nothing to choose from,
+        // and with a number it doesn't know, it finds no products at all.
+        billaStore?.let { store ->
+            item(key = "billa-store") {
+                Column(Modifier.padding(top = 16.dp)) {
+                    Text("BILLA-Filiale $store", style = MaterialTheme.typography.titleMedium)
+                    Text("Findet Körb bei BILLA nichts, liegt es wahrscheinlich an dieser Nummer.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                container.repository.setStoreId(Chain.BILLA, null)
+                                container.forgetResults()
+                                billaStore = null
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) { Text("Preise vom Online-Shop nehmen") }
+                }
+            }
+        }
+        if (missing.isNotEmpty()) {
+            item(key = "permissions") {
+                Column(Modifier.padding(top = 16.dp)) {
+                    Text("Tägliche Prüfung", style = MaterialTheme.typography.titleMedium)
+                    MissingPermission.entries.filter { it in missing }.forEach { MissingPermissionNote(it, platform) }
+                }
             }
         }
         item { HistoryImportSettings(container, platform) }
     }
+}
+
+@Composable
+private fun MissingPermissionNote(permission: MissingPermission, platform: PlatformActions) {
+    Text(permission.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+    TextButton(onClick = { platform.openSettings(permission) }) { Text(permission.button) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -526,6 +558,13 @@ private fun BundeslandPicker(selected: Bundesland, onChoose: (Bundesland) -> Uni
 }
 
 // ---------------------------------------------------------------- helpers
+
+/** What to say about where a price applies; nothing when it's the same everywhere. */
+internal fun scopeNote(chain: Chain?, scope: PriceScope?): String? = when {
+    scope is PriceScope.Store || scope is PriceScope.Seen -> scope.label()
+    chain == Chain.MPREIS -> "kann je Filiale abweichen"
+    else -> null
+}
 
 internal fun chainName(chain: String): String = runCatching { Chain.valueOf(chain).displayName }.getOrDefault(chain)
 

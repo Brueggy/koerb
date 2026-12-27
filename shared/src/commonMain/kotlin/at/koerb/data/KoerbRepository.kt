@@ -90,6 +90,8 @@ data class HistoryImportStatus(
     /** Last day the archive tracked each chain, from the newest import. */
     val coverage: Map<Chain, LocalDate>,
     val basketItems: Int,
+    /** Products that the archive could have older prices for and that weren't looked up yet. */
+    val waiting: Int,
     val withHistory: Int,
     val checkedWithout: Int,
 )
@@ -165,10 +167,14 @@ class KoerbRepository(
         dao.putSetting(SettingEntity(KEY_REFRESH_PROBLEMS, (listOf(startedAt.toEpochMilliseconds().toString()) + lines).joinToString("\n")))
     }
 
-    fun observeRefreshProblems(): Flow<RefreshProblems?> = dao.observeSetting(KEY_REFRESH_PROBLEMS).map { value ->
-        val lines = value?.lines() ?: return@map null
-        val since = lines.first().toLongOrNull() ?: return@map null
-        RefreshProblems(Instant.fromEpochMilliseconds(since), lines.drop(1).associate { it.substringBefore('=') to it.substringAfter('=') })
+    suspend fun refreshProblems(): RefreshProblems? = dao.setting(KEY_REFRESH_PROBLEMS)?.toRefreshProblems()
+
+    fun observeRefreshProblems(): Flow<RefreshProblems?> = dao.observeSetting(KEY_REFRESH_PROBLEMS).map { it?.toRefreshProblems() }
+
+    private fun String.toRefreshProblems(): RefreshProblems? {
+        val lines = lines()
+        val since = lines.first().toLongOrNull() ?: return null
+        return RefreshProblems(Instant.fromEpochMilliseconds(since), lines.drop(1).associate { it.substringBefore('=') to it.substringAfter('=') })
     }
 
     // --- basket ---
@@ -277,7 +283,8 @@ class KoerbRepository(
         if (force) return true
         val last = dao.setting(KEY_HISTORY_ATTEMPT)?.toLongOrNull()?.let(Instant::fromEpochMilliseconds) ?: return true
         val failed = dao.setting(KEY_HISTORY_ERROR) != null
-        return clock.now() - last >= if (failed) RETRY_AFTER_ERROR else MIN_IMPORT_INTERVAL
+        // a time in the future: the phone's clock was set back
+        return last > clock.now() || clock.now() - last >= if (failed) RETRY_AFTER_ERROR else MIN_IMPORT_INTERVAL
     }
 
     suspend fun markHistoryAttempt(error: String?) {
@@ -333,6 +340,7 @@ class KoerbRepository(
                 chain to day
             }.toMap(),
             basketItems = inBasket.size,
+            waiting = basket.count { row -> HeissePreiseArchive.CHAINS_WITH_HISTORY.any { it.name == row.chain } && relevant.none { it.productKey == row.productKey } },
             withHistory = relevant.count { it.matchKind != null },
             checkedWithout = relevant.count { it.matchKind == null },
         )
@@ -606,7 +614,7 @@ fun ProductEntity.toProduct() = Product(
 
 private fun quantityOf(amount: Double?, unit: String?): Quantity? {
     val baseUnit = BaseUnit.entries.firstOrNull { it.name == unit } ?: return null
-    return amount?.let { Quantity(it, baseUnit) }
+    return amount?.let { Quantity(it, baseUnit).tidy() } // older versions stored 600.0000000000001
 }
 
 /** The same thing in the same shop, also when the shop has given it another number since. Lidl uses one number for bottles of 1,5 l and 2 l. */

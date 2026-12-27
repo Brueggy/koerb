@@ -66,25 +66,28 @@ data class ScanComparison(
     val reference: ReferenceProduct?,
     val chains: List<ChainComparison>,
 ) {
+    /** Confident matches that can be bought today. */
+    private val buyable: List<ChainComparison> get() = chains.filter { it.best?.offer?.available == true && !it.unsure }
+
     /**
-     * Cheapest confident match across chains that can be bought today. Compared by Grundpreis (per kg / l / Stk) when every match
-     * has one on the same basis, so a bigger pack isn't penalised; otherwise by shelf price.
+     * Cheapest of them, like in the other comparisons: with any multi-buy deal, and by Grundpreis (per kg / l / Stk) when every
+     * match has one on the same basis, so a bigger pack isn't penalised. Otherwise by the price of one, where packs known to be of
+     * another size don't compete.
      */
-    val cheapest: ChainComparison? get() = cheapestOf(chains.filter { it.best?.offer?.available == true && !it.unsure })
-
-    /** The one to mark as cheapest: null when only one chain sells it (nothing to compare with). */
-    val winner: ChainComparison? get() = cheapest.takeIf { chains.count { it.best?.offer?.available == true && !it.unsure } >= 2 }
-
-    private fun cheapestOf(found: List<ChainComparison>): ChainComparison? {
-        val unitPrices = found.map { it.best!!.offer.unitPrice }
-        val byUnitPrice = unitPrices.isNotEmpty() && unitPrices.all { it != null } &&
-            unitPrices.mapTo(HashSet()) { it!!.basis }.size == 1
-        return if (byUnitPrice) {
-            found.minByOrNull { it.best!!.offer.unitPrice!!.price.value }
-        } else {
-            found.minByOrNull { it.best!!.offer.price.value }
+    private val cheapestChains: List<ChainComparison>
+        get() {
+            val unitPrices = buyable.map { it.best!!.offer.bestUnitPrice }
+            val byUnit = unitPrices.isNotEmpty() && unitPrices.all { it != null } && unitPrices.mapTo(HashSet()) { it!!.basis }.size == 1
+            val competing = if (byUnit || reference?.quantity == null) buyable else buyable.filter { it.best!!.sameSize || it.best.offer.product.quantity == null }
+            fun cost(chain: ChainComparison) = chain.best!!.offer.let { if (byUnit) it.bestUnitPrice!!.price else it.bestItemPrice }
+            val lowest = competing.minOfOrNull(::cost) ?: return emptyList()
+            return competing.filter { cost(it) == lowest }
         }
-    }
+
+    val cheapest: ChainComparison? get() = cheapestChains.firstOrNull()
+
+    /** Those to mark as cheapest, several on a tie: none when only one chain sells it (nothing to compare with). */
+    val winners: Set<Chain> get() = if (buyable.size < 2) emptySet() else cheapestChains.mapTo(LinkedHashSet()) { it.chain }
 }
 
 /** Barcode -> reference product -> search every chain in the Bundesland -> best match per chain. */

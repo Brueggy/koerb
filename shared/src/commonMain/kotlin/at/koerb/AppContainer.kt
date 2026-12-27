@@ -37,8 +37,12 @@ import at.koerb.ui.BasketModel
 import at.koerb.ui.PhotoPricesModel
 import at.koerb.ui.SalesModel
 import at.koerb.ui.SearchModel
+import at.koerb.ui.Tab
 import io.ktor.client.HttpClient
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +50,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.todayIn
@@ -84,10 +92,22 @@ class AppContainer(
 
     /** For work the user started on a screen: goes on when the screen goes away. */
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    internal val searchModel by lazy { SearchModel(uiScope, search::search, compare::compare, scanCompare::compare) }
+    // reading the shops' answers and matching names is too much for the main thread, which draws the screen
+    internal val searchModel by lazy {
+        SearchModel(
+            uiScope,
+            searchAll = { query, onUpdate ->
+                withContext(Dispatchers.Default) { search.search(query) { results, waiting -> withContext(Dispatchers.Main) { onUpdate(results, waiting) } } }
+            },
+            compareOffer = { offer -> withContext(Dispatchers.Default) { compare.compare(offer) } },
+            compareBarcode = { code -> withContext(Dispatchers.Default) { scanCompare.compare(code) } },
+        )
+    }
     internal val basketModel = BasketModel()
     internal val basketCompareModel by lazy {
-        BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }, compare::compareBasket)
+        BasketCompareModel(uiScope, { repository.basketSnapshot().mapNotNull { it.currentOffer() } }) { offers, onProgress ->
+            withContext(Dispatchers.Default) { compare.compareBasket(offers, onProgress) }
+        }
     }
 
     internal val salesModel by lazy {
@@ -113,6 +133,17 @@ class AppContainer(
      */
     fun photoTaken(read: suspend () -> Photo?) = photoModel.photoTaken(read)
 
+    /** Where a tapped notification leads; the UI goes there and clears it. */
+    internal var requestedTab by mutableStateOf<Tab?>(null)
+
+    fun showBasket() {
+        requestedTab = Tab.BASKET
+    }
+
+    fun showSales() {
+        requestedTab = Tab.SALES
+    }
+
     /** After a change of Bundesland or store: prices already on screen belong to the old one. */
     internal fun forgetResults() {
         searchModel.forgetResults()
@@ -126,12 +157,18 @@ class AppContainer(
  */
 class Photo(val text: PhotoText, val picture: ImageBitmap?, /** null if unknown (from the gallery). */ val takenOn: LocalDate?)
 
+/** Something that the phone's settings don't allow Körb, and what the user misses because of it. */
+enum class MissingPermission(val text: String, val button: String) {
+    NOTIFICATIONS("Benachrichtigungen sind für Körb ausgeschaltet. Preisalarme und neue Aktionen siehst du nur, wenn du die App öffnest.", "Benachrichtigungen einschalten"),
+    EXACT_TIME("Android darf die Prüfung um 07:15 verschieben, manchmal um mehr als eine Stunde.", "Pünktlich um 07:15 erlauben"),
+}
+
 /** What the shared UI needs from the platform (Android now, iOS later). */
 interface PlatformActions {
     /** Start a background refresh of the basket now (Android: WorkManager job). */
     fun requestRefresh()
 
-    /** Open the camera barcode scanner; returns the scanned code, or null if cancelled/unavailable. */
+    /** Open the camera barcode scanner; returns the scanned code, or null if cancelled. Throws when the phone has none (yet). */
     suspend fun scanBarcode(): String?
 
     /**
@@ -145,6 +182,12 @@ interface PlatformActions {
      * [force] skips the once-a-day limit (button in Einstellungen).
      */
     fun requestHistoryImport(force: Boolean = false)
+
+    /** Looked up again whenever the user comes back to the app. */
+    val missingPermissions: StateFlow<Set<MissingPermission>> get() = MutableStateFlow(emptySet())
+
+    /** Opens the phone's settings page for it. */
+    fun openSettings(permission: MissingPermission) = Unit
 
     /** The system's back gesture calls [onBack] while [enabled]; otherwise it leaves the app as usual. */
     @Composable
@@ -178,11 +221,13 @@ class SearchService(
      *
      * No shop shows everything it sells: Lidl and PENNY little but offers, HOFER only a part. What is known from another
      * day follows: the normal price that the shop named last, or a price from the user's photos.
+     *
+     * [onUpdate] gets the results so far after every answer, and the chains still to come: the slowest shop can take 20 seconds.
      */
-    suspend fun search(query: String): List<ChainSearchResult> {
+    suspend fun search(query: String, onUpdate: suspend (List<ChainSearchResult>, Set<Chain>) -> Unit = { _, _ -> }): List<ChainSearchResult> {
         // distinctBy: the result list uses the product keys as list keys, where a product listed twice would crash the app
         val terms = SearchTerms(query)
-        return eachChain { source, region ->
+        return eachChain(onUpdate = onUpdate) { source, region ->
             val hits = source.search(query, region)
             val broader = terms.broader(source.chain)
             // HOFER, dm and PENNY send something else rather than nothing for a word they don't know
@@ -208,26 +253,34 @@ class SearchService(
 
     private suspend fun eachChain(
         skip: Set<Chain> = emptySet(),
+        onUpdate: suspend (List<ChainSearchResult>, Set<Chain>) -> Unit = { _, _ -> },
         block: suspend (ChainSource, RegionContext) -> ChainSearchResult,
     ): List<ChainSearchResult> = coroutineScope {
         val region = repository.regionContext()
-        region.visibleChains()
+        val chains = region.visibleChains()
             .filter { it !in skip && (it.status != SourceStatus.PRESENCE_ONLY || repository.rememberedPrices(it).isNotEmpty()) }
-            .map { chain ->
-                val source = sources[chain] ?: NothingOnline(chain).takeIf { chain.status == SourceStatus.PRESENCE_ONLY }
-                async {
-                    when {
-                        source == null -> ChainSearchResult(chain, emptyList(), NOT_CONNECTED)
-                        else -> try {
-                            block(source, region)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            ChainSearchResult(chain, emptyList(), shopErrorText(e))
-                        }
+        val lock = Mutex()
+        val finished = HashMap<Chain, ChainSearchResult>()
+        chains.map { chain ->
+            val source = sources[chain] ?: NothingOnline(chain).takeIf { chain.status == SourceStatus.PRESENCE_ONLY }
+            async {
+                val result = when {
+                    source == null -> ChainSearchResult(chain, emptyList(), NOT_CONNECTED)
+                    else -> try {
+                        block(source, region)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ChainSearchResult(chain, emptyList(), shopErrorText(e))
                     }
                 }
-            }.awaitAll()
+                lock.withLock {
+                    finished[chain] = result
+                    if (finished.size < chains.size) onUpdate(chains.mapNotNull(finished::get), chains.toSet() - finished.keys)
+                }
+                result
+            }
+        }.awaitAll()
     }
 
     /** A shop without prices on the internet: there are only those from the user's photos. */

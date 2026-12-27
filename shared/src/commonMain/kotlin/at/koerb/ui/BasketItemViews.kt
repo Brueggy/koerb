@@ -76,9 +76,10 @@ internal fun BasketRowCard(
                         row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)).label() }.getOrNull() }
                     }
                     val scope = row.scope?.let(PriceScope::parse)
-                    Text(listOfNotNull(chainName(row.chain), packSize, scope?.takeIf { open }?.label()).joinToString(" · "), style = small)
+                    val chain = Chain.entries.firstOrNull { it.name == row.chain }
+                    Text(listOfNotNull(chainName(row.chain), packSize, scopeNote(chain, scope).takeIf { open }).joinToString(" · "), style = small)
                     row.promoText?.let { Text(it, style = small, color = colors.primary) }
-                    availabilityNote(Chain.entries.firstOrNull { it.name == row.chain }, scope, row.available != false)?.let { Text(it, style = small) }
+                    availabilityNote(chain, scope, row.available != false)?.let { Text(it, style = small) }
                     if (outdated) {
                         val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
                         Text("Preis vom $seen", style = small, color = colors.error)

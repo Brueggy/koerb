@@ -18,6 +18,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -109,6 +110,7 @@ private fun cheapest(results: List<ChainSearchResult>, order: ResultOrder, hidde
 @Composable
 internal fun SearchResults(
     results: List<ChainSearchResult>,
+    waiting: Set<Chain>,
     inBasket: Set<String>,
     collapsed: Set<Chain>,
     onToggleCollapsed: (Chain) -> Unit,
@@ -145,6 +147,10 @@ internal fun SearchResults(
                     },
                 )
             }
+        }
+        if (waiting.isNotEmpty()) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+            Text("Es fehlt noch: " + waiting.joinToString { it.displayName }, style = MaterialTheme.typography.bodySmall)
         }
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(rows, key = { it.key }) { row ->
