@@ -17,6 +17,7 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - If Kotlin's incremental compiler crashes ("FqNames can't be derived from DirtyData"), add `-Pkotlin.incremental=false`. Old test results stay behind after such a crash, so look at their date.
 - `HeissePreiseLiveArchiveTest` runs only with `KOERB_HP_ARCHIVE=/path/latest-canonical.tar.gz` (download it with `gh release download --repo falknerdominik/heisse-preise-data --pattern latest-canonical.tar.gz`, 17.7 MB). It checks the import against the real archive.
 - Releases are the shrunk release build (since 0.5.1). R8 problems show up only there, so try that APK on the phone before publishing. It isn't debuggable: `run-as` (reading or restoring the app's data) works only with the debug build. Both have the same key, so one installs over the other.
+- After a release, set `KOERB_VERSION` (and `KOERB_MB`) in `build.py` of the public repo `Brueggy/jonasbrueckner.eu`, run it and push: jonasbrueckner.eu/koerb links to one exact APK, because all releases are pre-releases and GitHub's `releases/latest` finds none.
 - iOS targets are declared but need Xcode, which isn't installed yet (Phase 6). Don't run iOS tasks.
 
 ## Layout
