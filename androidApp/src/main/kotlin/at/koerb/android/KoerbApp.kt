@@ -12,7 +12,10 @@ class KoerbApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(buildKoerbDatabase(koerbDatabaseBuilder(this)))
+        container = AppContainer(
+            buildKoerbDatabase(koerbDatabaseBuilder(this)),
+            appVersion = packageManager.getPackageInfo(packageName, 0).versionName,
+        )
         Notifications.createChannels(this)
         DailyAlarm.schedule(this)
     }

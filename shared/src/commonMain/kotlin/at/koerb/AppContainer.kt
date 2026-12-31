@@ -38,6 +38,7 @@ import at.koerb.ui.PhotoPricesModel
 import at.koerb.ui.SalesModel
 import at.koerb.ui.SearchModel
 import at.koerb.ui.Tab
+import at.koerb.update.UpdateChecker
 import io.ktor.client.HttpClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,6 +53,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,6 +68,8 @@ class AppContainer(
     http: HttpClient = createHttpClient(),
     clock: Clock = Clock.System,
     imageHttp: () -> HttpClient = { createImageClient(clock = clock) },
+    /** The installed version, "0.5.1"; without it there's no check for a newer one. */
+    internal val appVersion: String? = null,
 ) {
     val repository = KoerbRepository(database.dao(), clock, KnownPrices.all)
 
@@ -89,6 +93,7 @@ class AppContainer(
     val salesChecker = SalesChecker(repository, sources, clock)
     val normalPriceReader = NormalPriceReader(repository, sources, clock)
     val historyImporter = HistoryImporter(repository, http)
+    internal val updates = UpdateChecker(repository, http, appVersion, clock)
 
     /** For work the user started on a screen: goes on when the screen goes away. */
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -132,6 +137,11 @@ class AppContainer(
      * when the screen is rotated or was thrown away while the camera was open.
      */
     fun photoTaken(read: suspend () -> Photo?) = photoModel.photoTaken(read)
+
+    /** Call it whenever the user comes back to the app: it asks at most about once a day. */
+    fun checkForUpdate() {
+        uiScope.launch { withContext(Dispatchers.Default) { updates.checkIfDue() } }
+    }
 
     /** Where a tapped notification leads; the UI goes there and clears it. */
     internal var requestedTab by mutableStateOf<Tab?>(null)

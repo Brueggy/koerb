@@ -18,11 +18,12 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - `HeissePreiseLiveArchiveTest` runs only with `KOERB_HP_ARCHIVE=/path/latest-canonical.tar.gz` (download it with `gh release download --repo falknerdominik/heisse-preise-data --pattern latest-canonical.tar.gz`, 17.7 MB). It checks the import against the real archive.
 - Releases are the shrunk release build (since 0.5.1). R8 problems show up only there, so try that APK on the phone before publishing. It isn't debuggable: `run-as` (reading or restoring the app's data) works only with the debug build. Both have the same key, so one installs over the other.
 - After a release, set `KOERB_VERSION` (and `KOERB_MB`) in `build.py` of the public repo `Brueggy/jonasbrueckner.eu`, run it and push: jonasbrueckner.eu/koerb links to one exact APK, because all releases are pre-releases and GitHub's `releases/latest` finds none.
+- The app looks for new versions itself (`update/UpdateChecker.kt`): it reads the release list on GitHub and sends the user to jonasbrueckner.eu/koerb. So a release needs a tag like `v0.6.0`, an APK without "debug" in its name, and a section "### Auf Deutsch" with up to 3 short points, which the notice shows. Update the website right after the release, because the notice leads there.
 - iOS targets are declared but need Xcode, which isn't installed yet (Phase 6). Don't run iOS tasks.
 
 ## Layout
 
-- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `sales/` (followed brands and stores), `scan/`, `receipt/` (prices from photos), `ui/` (Compose Multiplatform).
+- `shared/` (Kotlin Multiplatform, `at.koerb`): `model/`, `sources/` (one adapter per chain), `data/` (Room KMP), `alerts/`, `refresh/`, `sales/` (followed brands and stores), `scan/`, `receipt/` (prices from photos), `update/` (new versions), `ui/` (Compose Multiplatform).
 - `androidApp/` (`at.koerb.android`): Activity, the 07:15 alarm → WorkManager → notification, the barcode scanner (Google code scanner) and `PhotoReader` (camera, ML Kit text recognition).
 - Stack: AGP 9 with the `com.android.kotlin.multiplatform.library` plugin (`kotlin { android { } }`, not `androidTarget`). The app module uses AGP's built-in Kotlin, so don't add `kotlin-android`.
 

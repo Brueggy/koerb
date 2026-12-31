@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
             if (!Notifications.areAllowed(this@MainActivity)) add(MissingPermission.NOTIFICATIONS)
             if (!DailyAlarm.canScheduleExact(this@MainActivity)) add(MissingPermission.EXACT_TIME)
         }
+        koerb.checkForUpdate()
         // "First open of the day": refresh unless today's (from 05:00) refresh already happened.
         lifecycleScope.launch {
             if (RefreshPolicy.isRefreshDue(koerb.repository.lastSuccessfulRefresh(), Clock.System.now())) {

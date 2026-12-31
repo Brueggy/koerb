@@ -36,6 +36,7 @@ import at.koerb.sales.SaleLine
 import at.koerb.sales.SaleOffer
 import at.koerb.scan.ProductMatcher
 import at.koerb.sources.ReweProducts
+import at.koerb.update.AppUpdate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -159,6 +160,37 @@ class KoerbRepository(
         dao.observeSetting(KEY_LAST_REFRESH).map { it?.toLongOrNull()?.let(Instant::fromEpochMilliseconds) }
 
     suspend fun setLastSuccessfulRefresh(at: Instant) = dao.putSetting(SettingEntity(KEY_LAST_REFRESH, at.toEpochMilliseconds().toString()))
+
+    // --- new versions of the app, see UpdateChecker ---
+
+    suspend fun updateCheckEnabled(): Boolean = dao.setting(KEY_UPDATE_CHECK) != OFF
+
+    fun observeUpdateCheckEnabled(): Flow<Boolean> = dao.observeSetting(KEY_UPDATE_CHECK).map { it != OFF }
+
+    /** Switching forgets what was found and when, so that the next check starts afresh. */
+    suspend fun setUpdateCheckEnabled(enabled: Boolean) {
+        if (enabled) dao.deleteSetting(KEY_UPDATE_CHECK) else dao.putSetting(SettingEntity(KEY_UPDATE_CHECK, OFF))
+        listOf(KEY_UPDATE_NEXT, KEY_UPDATE_FOUND, KEY_UPDATE_LATER).forEach { dao.deleteSetting(it) }
+    }
+
+    suspend fun nextUpdateCheck(): Instant? = dao.setting(KEY_UPDATE_NEXT)?.toLongOrNull()?.let(Instant::fromEpochMilliseconds)
+
+    suspend fun setNextUpdateCheck(at: Instant) = dao.putSetting(SettingEntity(KEY_UPDATE_NEXT, at.toEpochMilliseconds().toString()))
+
+    /** Stored as lines: the version, then its news. */
+    fun observeFoundUpdate(): Flow<AppUpdate?> = dao.observeSetting(KEY_UPDATE_FOUND).map { it?.lines()?.let { lines -> AppUpdate(lines.first(), lines.drop(1)) } }
+
+    suspend fun setFoundUpdate(update: AppUpdate?) {
+        if (update == null) dao.deleteSetting(KEY_UPDATE_FOUND) else dao.putSetting(SettingEntity(KEY_UPDATE_FOUND, (listOf(update.version) + update.news).joinToString("\n")))
+    }
+
+    /** The version that the user doesn't want to hear about for now, and since when. */
+    fun observeUpdatePostponed(): Flow<Pair<String, Instant>?> = dao.observeSetting(KEY_UPDATE_LATER).map { stored ->
+        val at = stored?.substringAfter('=')?.toLongOrNull() ?: return@map null
+        stored.substringBefore('=') to Instant.fromEpochMilliseconds(at)
+    }
+
+    suspend fun postponeUpdate(version: String, at: Instant) = dao.putSetting(SettingEntity(KEY_UPDATE_LATER, "$version=${at.toEpochMilliseconds()}"))
 
     /** Result of a basket check that started at [startedAt]: replaces the problems of the check before. */
     suspend fun setRefreshProblems(startedAt: Instant, failed: Map<Chain, String>) {
@@ -547,6 +579,11 @@ class KoerbRepository(
         private const val KEY_BUNDESLAND = "bundesland"
         private const val KEY_LAST_REFRESH = "last_successful_refresh"
         private const val KEY_REFRESH_PROBLEMS = "last_refresh_problems"
+        private const val KEY_UPDATE_CHECK = "update_check"
+        private const val KEY_UPDATE_NEXT = "update_next_check"
+        private const val KEY_UPDATE_FOUND = "update_found"
+        private const val KEY_UPDATE_LATER = "update_later"
+        private const val OFF = "off"
         private const val KEY_HISTORY_ATTEMPT = "history_import_attempt"
         private const val KEY_HISTORY_SUCCESS = "history_import_success"
         private const val KEY_HISTORY_ERROR = "history_import_error"

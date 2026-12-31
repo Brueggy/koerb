@@ -201,6 +201,7 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
             IconButton(onClick = scan, enabled = model.state != SearchState.Loading) { Icon(Icons.Barcode, contentDescription = "Barcode scannen") }
             IconButton(onClick = photoModel::open) { Icon(Icons.Camera, contentDescription = "Preis vom Foto lesen") }
         }
+        UpdateNotice(container.updates)
         (model.hint ?: message)?.let { Quiet(it, modifier = Modifier.padding(vertical = 4.dp)) }
 
         when (val s = model.state) {
@@ -505,6 +506,7 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
                 MissingPermission.entries.filter { it in missing }.forEach { MissingPermissionNote(it, platform) }
             }
         }
+        item(key = "updates") { UpdateSettings(container.updates, container.appVersion) }
         item { HistoryImportSettings(container, platform) }
     }
 }
