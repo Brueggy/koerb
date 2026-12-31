@@ -158,7 +158,7 @@ Assumptions I made. Change them if they're wrong:
 - **Calculating prices.** Not good enough to pass for real prices, so not built. It did show how fast a known price gets old, see above.
 - **Photos of receipts and shelf labels.** The only way that covers everything the stores sell. Built, see above; the first prototype is on branch `receipt-scan`.
 
-**A look through the whole app (27.12.2026, not released yet, not tried on a phone):** found by reading all of the code, fixed with tests (`RobustnessTest`), screens drawn on the Mac.
+**A look through the whole app (27.12.2026, released in 0.6.0):** found by reading all of the code, fixed with tests (`RobustnessTest`), screens drawn on the Mac.
 - **Search:** every shop shows up as soon as it answers, instead of after the slowest one (up to 20 s); "Es fehlt noch: …" names the rest. It goes on while a comparison is open. The work is off the main thread.
 - **Daily check:** shops are asked side by side. If some don't answer, only what's missing is asked for again after 1, 2 and 4 minutes (until now: not before the next day, unless every shop failed). A search no longer waits for a running check. "Jetzt prüfen" shows that it runs, starts at once even while a second attempt is waiting, and says when there's no connection.
 - **Phone clock set back:** requests, the daily check and the archive import no longer stop until the old time is reached again.
@@ -167,6 +167,8 @@ Assumptions I made. Change them if they're wrong:
 - **Notifications** open Korb or Aktionen, not the search.
 - **Einstellungen:** the field for a BILLA store number is gone, because no working number is known and a wrong one finds nothing; a number entered earlier can be removed. "Jetzt laden" is only active when there's something to load.
 - **Small things:** "3 x 0,2 l" was shown as 600,0000000000001 ml; "österreichweit" on every card is gone, and MPREIS says that prices can differ between its stores.
+
+**New look and a check for new versions (31.12.2026, released in 0.6.0):** green, line icons and plain lists (rules in `CLAUDE.md`), and a notice when GitHub has a newer version (`UpdateChecker.kt`). Tried on the Pixel 8 Pro with the release build: updating from 0.5.1 (basket and settings kept), search, comparison, basket comparison, and the notice with GitHub's real answer (a test copy that called itself 0.5.0). Not tried: the scanner, a real photo, followed offers in the new look, a big basket, a 32-bit phone.
 
 **Later:** comparing a product from a photo, without its barcode. The shared part (photo text → search, close matches, tests) is parked on branch `photo-scan`; its commit message lists what's left (ML Kit text recognition on Android, the "Foto" button).
 
