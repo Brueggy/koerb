@@ -190,7 +190,7 @@ Expect roughly 20–100 requests per phone per day.
 
 ### Barcode scan and price comparison
 
-1. In *Suche*, tap **"📷 Barcode scannen & Preise vergleichen"**. Google's code scanner (Play services) reads EAN-13/EAN-8/UPC. It needs **no camera permission**, because the app never sees the camera image, only the number.
+1. In *Suche*, tap the barcode icon beside the search field. Google's code scanner (Play services) reads EAN-13/EAN-8/UPC. It needs **no camera permission**, because the app never sees the camera image, only the number.
 2. **Open Food Facts** (free, open database) turns the barcode into brand, name and pack size. Only the barcode is sent. If it doesn't know the product, the app searches the chains for the barcode itself.
 3. Every chain visible in your Bundesland is searched for "brand + name". `ProductMatcher` picks the best hit per chain:
    - same GTIN → certain match (dm publishes GTINs; Billa's product list, Lidl and Hofer don't);

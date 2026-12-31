@@ -47,7 +47,7 @@ object NotificationComposer {
         val where = item.chain.displayName
         return when (event) {
             is PriceEvent.TargetReached ->
-                "🎯 ${item.productName} · $where ${event.new.format()}" +
+                "↓ ${item.productName} · $where ${event.new.format()}" +
                     (event.deal?.let { " je Stück ab ${it.quantity} Stk." } ?: "") + " (Ziel ${event.target.format()})"
             is PriceEvent.Dropped -> {
                 val promo = event.promoText?.let { " · $it" } ?: ""

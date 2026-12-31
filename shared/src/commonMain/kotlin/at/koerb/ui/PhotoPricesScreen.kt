@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,11 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -74,16 +76,16 @@ internal fun PhotoPricesScreen(container: AppContainer, platform: PlatformAction
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = model.listState) {
         item(key = "back") {
-            TextButton(onClick = model::back) { Text(if (model.photo != null || model.isReading) "‹ Anderes Foto" else "‹ Zurück zur Suche") }
+            BackTitle("Preis vom Foto", model::back, backTo = if (model.photo != null || model.isReading) "Anderes Foto" else "Zurück zur Suche")
         }
         item(key = "start") { Start(model, platform, shops, small = reading != null) }
         model.message?.let { item(key = "message") { Text(it, modifier = Modifier.padding(top = 12.dp)) } }
         if (model.isReading) item(key = "reading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp)) }
         if (reading != null) {
             item(key = "summary") { Summary(model) }
-            itemsIndexed(model.lines, key = { i, _ -> "line-$i" }) { i, state -> PhotoLineCard(model, i, state) }
+            itemsIndexed(model.lines, key = { i, _ -> "line-$i" }) { i, state -> PhotoLineView(model, i, state) }
         } else if (!model.isReading && remembered.isNotEmpty()) {
-            item(key = "remembered") { Text("Gemerkte Preise", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp)) }
+            item(key = "remembered") { Text("Gemerkte Preise", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)) }
             items(remembered, key = { "seen-" + it.product.key.asString() }) { offer -> RememberedPrice(offer, onDelete = { model.delete(offer.product.key) }) }
         }
         item(key = "end") { Text("", modifier = Modifier.padding(bottom = 24.dp)) }
@@ -95,7 +97,6 @@ internal fun PhotoPricesScreen(container: AppContainer, platform: PlatformAction
 private fun Start(model: PhotoPricesModel, platform: PlatformActions, shops: List<Chain>, small: Boolean) {
     Column {
         if (!small) {
-            Text("Preis vom Foto", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Manche Preise stehen nirgends im Internet, vor allem bei ${shops.map { it.displayName }.let { it.dropLast(1).joinToString() + " und " + it.last() }}. Fotografiere den " +
                     "Kassenbon oder das Preisschild, dann merkt sich Körb den echten Preis. Das Foto wird nur auf deinem Handy gelesen, " +
@@ -104,8 +105,8 @@ private fun Start(model: PhotoPricesModel, platform: PlatformActions, shops: Lis
             )
         }
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = model.kind == PhotoKind.RECEIPT, onClick = { model.choose(PhotoKind.RECEIPT) }, label = { Text("🧾 Kassenbon") })
-            FilterChip(selected = model.kind == PhotoKind.LABEL, onClick = { model.choose(PhotoKind.LABEL) }, label = { Text("🏷️ Preisschild") })
+            FilterChip(selected = model.kind == PhotoKind.RECEIPT, onClick = { model.choose(PhotoKind.RECEIPT) }, label = { Text("Kassenbon") }, leadingIcon = { ChipIcon(Icons.Receipt) })
+            FilterChip(selected = model.kind == PhotoKind.LABEL, onClick = { model.choose(PhotoKind.LABEL) }, label = { Text("Preisschild") }, leadingIcon = { ChipIcon(Icons.Tag) })
         }
         // a receipt says which shop it is from, a label doesn't
         if (model.kind == PhotoKind.LABEL || model.reading?.let { it.chain == null || it.chain == model.shop } == true) {
@@ -119,11 +120,16 @@ private fun Start(model: PhotoPricesModel, platform: PlatformActions, shops: Lis
         Button(
             onClick = { if (!platform.takePhoto(fromGallery = false)) model.failed(noApp) },
             enabled = !model.isReading,
+            shape = MaterialTheme.shapes.small,
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        ) { Text("📷 Foto aufnehmen") }
+        ) {
+            Icon(Icons.Camera, contentDescription = null, modifier = Modifier.padding(end = 8.dp).size(22.dp))
+            Text("Foto aufnehmen")
+        }
         OutlinedButton(
             onClick = { if (!platform.takePhoto(fromGallery = true)) model.failed(noApp) },
             enabled = !model.isReading,
+            shape = MaterialTheme.shapes.small,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Foto aus der Galerie") }
     }
@@ -146,7 +152,7 @@ private fun Summary(model: PhotoPricesModel) {
             model.isTooOld -> Text("Das ist über ein halbes Jahr her. So alte Preise merkt sich Körb nicht.")
             !model.isReady -> Text("Wähle zuerst ${listOfNotNull("das Geschäft".takeIf { model.chain == null }, "den Tag".takeIf { day == null }).joinToString(" und ")}.", style = small)
             reading.kind == PhotoKind.LABEL -> Unit
-            reading.addsUp == true -> Text("✓ Alle Zeilen ergeben zusammen die Summe des Bons.", style = small, color = cheaperColor)
+            reading.addsUp == true -> Text("Alle Zeilen ergeben zusammen die Summe des Bons.", style = small, color = cheaperColor)
             reading.addsUp == false -> Text("Die gelesenen Zeilen ergeben nicht die Summe des Bons. Vergleiche deshalb jeden Preis mit dem Foto.", style = small)
             else -> Text("Die Summe ist auf dem Foto nicht zu lesen. Vergleiche deshalb jeden Preis mit dem Foto.", style = small)
         }
@@ -193,27 +199,28 @@ private fun DayChoice(model: PhotoPricesModel) {
 private const val MILLIS_PER_DAY = 86_400_000L
 
 @Composable
-private fun PhotoLineCard(model: PhotoPricesModel, index: Int, state: PhotoLineState) {
+private fun PhotoLineView(model: PhotoPricesModel, index: Int, state: PhotoLineState) {
     val line = state.line
     val small = MaterialTheme.typography.bodySmall
     val ready = model.isReady
-    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Column(Modifier.padding(12.dp)) {
+    Column {
+        Line()
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
             model.photo?.picture?.let { picture -> line.area?.let { PhotoPart(picture, it) } }
             Row(Modifier.padding(top = 4.dp)) {
-                Text(line.printedName.ifEmpty { "Ohne Namen" }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Text(line.price.format() + if (line.perKilo) "/kg" else "", style = MaterialTheme.typography.titleMedium)
+                Text(line.printedName.ifEmpty { "Ohne Namen" }, modifier = Modifier.weight(1f), style = productStyle)
+                Text(line.price.format() + if (line.perKilo) "/kg" else "", style = priceStyle)
             }
             line.offerPrice?.let { Text("In Aktion um ${it.format()}. Gemerkt wird der Normalpreis.", style = small) }
             val remembered = state.remembered
             when {
                 remembered != null -> {
-                    Text("✓ Gemerkt für ${title(remembered.product)}", color = cheaperColor, modifier = Modifier.padding(top = 4.dp))
+                    Text("Gemerkt für ${title(remembered.product)}", color = cheaperColor, modifier = Modifier.padding(top = 4.dp))
                     if (remembered.price != line.price) Text("Es gilt der neuere Preis: ${remembered.price.format()}.", style = small)
                     TextButton(onClick = { model.undo(index) }) { Text("Doch nicht") }
                 }
                 !ready -> Unit
-                state.skipped -> TextButton(onClick = { model.unskip(index) }) { Text("Übersprungen · doch merken") }
+                state.skipped -> TextButton(onClick = { model.unskip(index) }) { Text("Übersprungen, doch merken") }
                 !state.priceChecked -> {
                     Text("Steht auf dem Foto ${line.price.format()}?", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     Row {
@@ -283,24 +290,28 @@ private fun ProductChoice(model: PhotoPricesModel, index: Int, state: PhotoLineS
 
 @Composable
 private fun RememberedPrice(offer: Offer, onDelete: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ProductImage(offer.product.imageUrl)
-        Column(Modifier.weight(1f)) {
-            Text(title(offer.product), style = MaterialTheme.typography.bodyMedium)
-            Text(listOfNotNull(offer.product.key.chain.displayName, (offer.scope as? PriceScope.Seen)?.source()).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+    Column {
+        Line()
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp)) {
+            ProductImage(offer.product.imageUrl)
+            Column(Modifier.weight(1f)) {
+                Text(fullName(offer.product), style = productStyle)
+                Quiet(listOfNotNull(offer.product.key.chain.displayName, offer.product.quantity?.label()).joinToString())
+                (offer.scope as? PriceScope.Seen)?.let { Quiet(it.source()) }
+                Link("Löschen", color = MaterialTheme.colorScheme.error, onClick = onDelete)
+            }
+            Text(offer.price.format(), style = priceStyle, modifier = Modifier.padding(start = 12.dp))
         }
-        Text(offer.price.format(), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = onDelete) { Text("Löschen") }
     }
 }
+
+@Composable
+private fun ChipIcon(icon: ImageVector) = Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
 
 /** Where a price from a photo comes from: "Kassenbon vom 22.12.2026". */
 internal fun PriceScope.Seen.source(): String = (if (onLabel) "Preisschild" else "Kassenbon") + " vom ${formatDay(day)}"
 
-private fun title(product: Product): String {
-    val brand = product.brand?.takeUnless { product.name.contains(it, ignoreCase = true) }
-    return listOfNotNull(listOfNotNull(brand, product.name).joinToString(" "), product.quantity?.label()).joinToString(" · ")
-}
+private fun title(product: Product): String = listOfNotNull(fullName(product), product.quantity?.label()).joinToString()
 
 /** The place in the photo that a price was read from, so that the user can compare. */
 @Composable

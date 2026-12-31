@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
 import at.koerb.ChainSearchResult
 import at.koerb.Photo
 import at.koerb.compare.BasketComparison
@@ -36,11 +37,11 @@ import kotlin.coroutines.cancellation.CancellationException
 // State that must outlive its screen: switching tabs, rotating the phone or leaving the app with the back gesture
 // throws the screen away. AppContainer keeps these models for as long as the app's process lives.
 
-internal enum class Tab(val label: String, val icon: String) {
-    SEARCH("Suche", "🔍"),
-    BASKET("Korb", "🧺"),
-    SALES("Aktionen", "🏷️"),
-    SETTINGS("Einstellungen", "⚙️"),
+internal enum class Tab(val label: String, val icon: ImageVector) {
+    SEARCH("Suche", Icons.Search),
+    BASKET("Korb", Icons.Basket),
+    SALES("Aktionen", Icons.Tag),
+    SETTINGS("Einstellungen", Icons.Settings),
 }
 
 internal sealed interface SearchState {

@@ -35,4 +35,5 @@ Read `PLAN.md` first: decisions, data sources, phases, and which model does whic
 - Chain adapters parse defensively with the JSON helpers in `sources/Http.kt`. Every adapter gets a fixture test. Replace guessed fixtures with captured live JSON when you verify an endpoint.
 - Be polite to the shops: honest User-Agent, `PoliteGate` (≥1 s between requests per chain), `CachedSource` around every adapter (reuses searches for 10 minutes, pauses after 401/403/429), and fetch only what's needed. Pictures go through `createImageClient` only.
 - State that must survive a tab change, rotation or the back gesture belongs in `ui/ScreenModels.kt`, not in `remember`.
+- Look: `Theme.kt` (colours, text sizes), `Parts.kt` (shared pieces) and `Icons.kt` (own line icons, no emoji). Lists between thin lines instead of cards. Yellow only marks offers and the cheapest basket, like a shelf label. Say each thing once.
 - UI text is German. Code and comments are English.

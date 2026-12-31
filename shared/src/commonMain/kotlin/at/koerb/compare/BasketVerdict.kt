@@ -1,7 +1,13 @@
 package at.koerb.compare
 
-/** The basket comparison's result in words, for the card in Korb. */
-data class BasketVerdict(val headline: String, val notes: List<String> = emptyList())
+import at.koerb.model.Cents
+import at.koerb.model.Chain
+
+/** The basket comparison's result in words, for Korb. */
+data class BasketVerdict(val headline: String, val notes: List<String> = emptyList(), val best: BestShop? = null)
+
+/** The shops ("BILLA und SPAR" on a tie) where the whole basket costs the least; [compared]: another one has everything too. */
+data class BestShop(val names: String, val total: Cents, val items: String, val compared: Boolean)
 
 /** Names a winner only when there is one: ties, unsure matches and incomplete baskets are said as such. */
 fun BasketComparison.verdict(): BasketVerdict {
@@ -36,7 +42,7 @@ fun BasketComparison.verdict(): BasketVerdict {
             complete.firstOrNull { it.uncertain == 0 }?.let { add("Nur mit sicheren Treffern: ${it.chain.displayName} ${it.total.format()}") }
         }
     }
-    return BasketVerdict("${if (compared) "🏆 " else ""}${names(tied)}: ${best.total.format()} für $allItems", notes)
+    return BasketVerdict("${names(tied)}: ${best.total.format()} für $allItems", notes, BestShop(names(tied), best.total, allItems, compared))
 }
 
 private fun BasketComparison.incompleteVerdict(n: Int): BasketVerdict {
@@ -51,8 +57,10 @@ private fun BasketComparison.incompleteVerdict(n: Int): BasketVerdict {
     )
 }
 
+private fun names(chains: List<ChainBasket>): String = namesOf(chains.map { it.chain })
+
 /** "BILLA, SPAR und PENNY" */
-private fun names(chains: List<ChainBasket>): String {
-    val names = chains.map { it.chain.displayName }
+internal fun namesOf(chains: Collection<Chain>): String {
+    val names = chains.map { it.displayName }
     return if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString() + " und " + names.last()
 }

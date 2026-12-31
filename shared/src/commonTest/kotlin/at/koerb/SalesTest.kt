@@ -427,9 +427,9 @@ class SalesCheckerTest {
         assertEquals("SPAR Natur*pur 2 · BILLA Bio 1", content.summary)
         assertEquals(
             listOf(
-                "🏷️ SPAR Natur*pur Butter · SPAR € 1,99 (−33 %)",
-                "🏷️ BILLA Bio Eier · BILLA € 3,00 je Stück ab 2 Stk. (−25 %)",
-                "🏷️ SPAR Natur*pur Milch · SPAR € 1,35 (−10 %)",
+                "SPAR Natur*pur Butter · SPAR € 1,99 (−33 %)",
+                "BILLA Bio Eier · BILLA € 3,00 je Stück ab 2 Stk. (−25 %)",
+                "SPAR Natur*pur Milch · SPAR € 1,35 (−10 %)",
             ),
             content.lines,
         )

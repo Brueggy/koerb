@@ -107,9 +107,9 @@ class Round3Test {
             PriceStatistics.compute(points.map { (daysAgo, cents) -> PricePoint(now - daysAgo.days, Cents(cents)) }, now).headline
         assertNull(headline())
         assertNull(headline(400 to 199)) // never changed
-        assertEquals("⬇ Tiefstpreis seit einem Jahr" to true, headline(400 to 199, 2 to 149)?.let { it.text to it.cheaper })
+        assertEquals("Tiefstpreis seit einem Jahr" to true, headline(400 to 199, 2 to 149)?.let { it.text to it.cheaper })
         assertEquals("+0,30 € seit einer Woche" to false, headline(400 to 199, 2 to 229)?.let { it.text to it.cheaper })
-        assertEquals("⬇ Tiefstpreis seit einem Monat", headline(400 to 149, 300 to 199, 20 to 149)?.text)
+        assertEquals("Tiefstpreis seit einem Monat", headline(400 to 149, 300 to 199, 20 to 149)?.text)
         // same as a week ago, cheaper than a month ago, but it was that cheap once in between
         assertEquals("−0,50 € seit einem Monat" to true, headline(400 to 199, 25 to 149, 22 to 199, 20 to 149)?.let { it.text to it.cheaper })
     }

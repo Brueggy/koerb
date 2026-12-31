@@ -259,18 +259,19 @@ class CompareTest {
         val sparMilk = offer(Chain.SPAR, "Milch", "NÖM", 1000.0, 140)
         val pennyMilk = offer(Chain.PENNY, "Milch", "NÖM", 1000.0, 120)
 
-        assertEquals("🏆 SPAR: ${Cents(140).format()} für das Produkt", basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(sparMilk))).verdict().headline)
+        assertEquals("SPAR: ${Cents(140).format()} für das Produkt", basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(sparMilk))).verdict().headline)
 
         // the cheapest is only an unsure match: say so, and name the cheapest sure one
         val unsure = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(sparMilk), Chain.PENNY to match(pennyMilk, certain = false))).verdict()
-        assertTrue(unsure.headline.startsWith("🏆 PENNY"))
+        assertTrue(unsure.headline.startsWith("PENNY"))
         assertTrue("Nur mit sicheren Treffern: SPAR ${Cents(140).format()}" in unsure.notes, unsure.notes.toString())
 
         val tie = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.HOFER to match(offer(Chain.HOFER, "Milch", "NÖM", 1000.0, 150)))).verdict()
-        assertEquals("🏆 BILLA und HOFER: ${Cents(150).format()} für das Produkt", tie.headline)
+        assertEquals("BILLA und HOFER: ${Cents(150).format()} für das Produkt", tie.headline)
 
         val alone = basket(milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to null)).verdict()
-        assertEquals("BILLA: ${Cents(150).format()} für das Produkt", alone.headline) // no trophy without a rival
+        assertEquals("BILLA: ${Cents(150).format()} für das Produkt", alone.headline)
+        assertEquals(listOf(true, false), listOf(tie, alone).map { it.best!!.compared }) // cheapest only next to a rival
         assertEquals(listOf("Nur dort gefunden, es gibt also keinen Vergleich."), alone.notes)
     }
 
@@ -286,6 +287,12 @@ class CompareTest {
         assertEquals(setOf(Chain.SPAR, Chain.HOFER), compared(Chain.SPAR to 140, Chain.HOFER to 140).winners)
         assertTrue(compared(Chain.SPAR to 150).samePriceEverywhere)
         assertFalse(compared(Chain.SPAR to 140).samePriceEverywhere)
+
+        // the sentence above the list
+        assertEquals("nur bei BILLA gefunden", compared(Chain.SPAR to null).summary)
+        assertEquals("am günstigsten bei SPAR", compared(Chain.SPAR to 140).summary)
+        assertEquals("bei BILLA und SPAR gleich teuer", compared(Chain.SPAR to 150).summary)
+        assertEquals("am günstigsten bei SPAR und HOFER", compared(Chain.SPAR to 140, Chain.HOFER to 140).summary)
     }
 
     @Test fun multiBuyDeals() {
@@ -313,13 +320,13 @@ class CompareTest {
         val one = BasketComparison.of(listOf(billa.product to compared), listOf(Chain.BILLA, Chain.SPAR))
         assertEquals(Chain.BILLA, one.cheapestComplete?.chain)
         assertEquals(Chain.SPAR, one.cheapestCompleteWithDeals?.chain)
-        assertEquals("🏆 BILLA: ${Cents(165).format()} für das Produkt", one.verdict().headline)
+        assertEquals("BILLA: ${Cents(165).format()} für das Produkt", one.verdict().headline)
         assertEquals(
             listOf("Noch günstiger mit mehr Stück: SPAR, umgerechnet ${Cents(150).format()} für deine Menge (Coca-Cola Zero 2 Stk. je ${Cents(150).format()})"),
             one.verdict().notes,
         )
         val two = one.withCounts(mapOf("BILLA:Coca Cola Zero" to 2, billa.product.key.asString() to 2))
-        assertEquals("🏆 SPAR: ${Cents(300).format()} für 2 Stück", two.verdict().headline)
+        assertEquals("SPAR: ${Cents(300).format()} für 2 Stück", two.verdict().headline)
         assertEquals(listOf("Mengenaktionen sind eingerechnet, ohne sie: ${Cents(398).format()}"), two.verdict().notes)
     }
 
@@ -351,9 +358,9 @@ class CompareTest {
             milk to mapOf(Chain.BILLA to match(milk), Chain.SPAR to match(offer(Chain.SPAR, "Milch", "NÖM", 1000.0, 140))),
             butter to mapOf(Chain.BILLA to match(butter), Chain.SPAR to match(offer(Chain.SPAR, "Butter", "NÖM", 250.0, 290))),
         )
-        assertEquals("🏆 BILLA: ${Cents(400).format()} für alle 2 Produkte", result.verdict().headline)
+        assertEquals("BILLA: ${Cents(400).format()} für alle 2 Produkte", result.verdict().headline)
         val sixMilk = result.withCounts(mapOf(milk.product.key.asString() to 6))
-        assertEquals("🏆 SPAR: ${Cents(6 * 140 + 290).format()} für alle 2 Produkte (7 Stück)", sixMilk.verdict().headline)
+        assertEquals("SPAR: ${Cents(6 * 140 + 290).format()} für alle 2 Produkte (7 Stück)", sixMilk.verdict().headline)
     }
 
     @Test fun dmSizeBeforeExtraWords() {

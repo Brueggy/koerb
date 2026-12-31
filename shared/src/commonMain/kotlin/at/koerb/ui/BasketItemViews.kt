@@ -7,13 +7,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,9 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -53,7 +50,7 @@ import kotlin.time.Instant
 
 /** A product in the basket: what it costs and what's new about that; tapping it shows its history and what you can do. */
 @Composable
-internal fun BasketRowCard(
+internal fun BasketRowView(
     row: BasketRow,
     stats: PriceStats?,
     source: HistorySource?,
@@ -66,50 +63,57 @@ internal fun BasketRowCard(
 ) {
     val small = MaterialTheme.typography.bodySmall
     val colors = MaterialTheme.colorScheme
-    Card(Modifier.fillMaxWidth().clip(CardDefaults.shape).clickable(onClickLabel = if (open) "Weniger zeigen" else "Mehr zeigen", onClick = onToggle)) {
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = if (open) 4.dp else 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ProductImage(row.imageUrl)
-                Column(Modifier.weight(1f)) {
-                    Text(row.name, style = MaterialTheme.typography.bodyLarge, maxLines = if (open) 4 else 2, overflow = TextOverflow.Ellipsis)
-                    val packSize = row.quantityAmount?.let { amount ->
-                        row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)).label() }.getOrNull() }
-                    }
-                    val scope = row.scope?.let(PriceScope::parse)
-                    val chain = Chain.entries.firstOrNull { it.name == row.chain }
-                    Text(listOfNotNull(chainName(row.chain), packSize, scopeNote(chain, scope).takeIf { open }).joinToString(" · "), style = small)
-                    row.promoText?.let { Text(it, style = small, color = colors.primary) }
-                    availabilityNote(chain, scope, row.available != false)?.let { Text(it, style = small) }
-                    if (outdated) {
-                        val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
-                        Text("Preis vom $seen", style = small, color = colors.error)
-                    }
+    val quantity = row.quantityAmount?.let { amount -> row.quantityUnit?.let { unit -> runCatching { Quantity(amount, BaseUnit.valueOf(unit)) }.getOrNull() } }
+    val price = row.priceCents?.let(::Cents)
+    val onOffer = row.regularPriceCents != null && price != null && row.regularPriceCents > price.value
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Weniger zeigen" else "Mehr zeigen", onClick = onToggle)) {
+        Line()
+        Row(Modifier.padding(top = 14.dp, bottom = if (open) 8.dp else 14.dp)) {
+            ProductImage(row.imageUrl)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(row.name, style = productStyle, maxLines = if (open) 4 else 3, overflow = TextOverflow.Ellipsis)
+                val scope = row.scope?.let(PriceScope::parse)
+                val chain = Chain.entries.firstOrNull { it.name == row.chain }
+                Quiet(listOfNotNull(chainName(row.chain), quantity?.label()).joinToString())
+                if (open) scopeNote(chain, scope)?.let { Quiet(it) }
+                promoNote(row.promoText, onLabel = onOffer)?.let { Text(it, style = small) }
+                availabilityNote(chain, scope, row.available != false)?.let { Quiet(it) }
+                if (outdated) {
+                    val seen = row.lastSeenAtEpochMs?.let { formatLocal(Instant.fromEpochMilliseconds(it)) } ?: "unbekannt"
+                    Text("Preis vom $seen", style = small, color = colors.error)
                 }
-                Column(Modifier.padding(start = 8.dp), horizontalAlignment = Alignment.End) {
-                    Text(row.priceCents?.let { Cents(it).format() } ?: "–", style = MaterialTheme.typography.titleMedium)
-                    row.regularPriceCents?.let { Text("statt ${Cents(it).format()}", style = small) }
-                    if (!open && row.count > 1) row.lineTotal?.let { Text("${row.count} Stk. ${it.format()}", style = small, fontWeight = FontWeight.Bold) }
+                if (!open) {
+                    stats?.headline?.let { Text(it.text, style = small, fontWeight = FontWeight.SemiBold, color = if (it.cheaper) cheaperColor else colors.error) }
+                    alertLabel(row)?.let { AlertLabel(it) }
                 }
             }
-            if (open) {
-                CountAndTotal(row, onCount)
-                stats?.let { ItemHistory(it) }
-                source?.let { HistorySourceNote(it) }
-                // wraps on narrow phones and with large text
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onAlert) { Text(alertLabel(row) ?: "🔔 Preisalarm") }
-                    ShopLink(row.webUrl)
-                    TextButton(onClick = onRemove) { Text("Entfernen") }
-                }
-            } else {
-                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val news = stats?.headline
-                    Text(news?.text.orEmpty(), style = small, color = if (news?.cheaper == true) cheaperColor else colors.error, modifier = Modifier.weight(1f))
-                    alertLabel(row)?.let { Text(it, style = small) }
-                    Text("mehr ▾", style = small, color = colors.onSurfaceVariant)
-                }
+            Column(Modifier.padding(start = 12.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Price(price, offer = onOffer)
+                row.regularPriceCents?.let { Quiet("statt ${Cents(it).format()}") }
+                price?.let { quantity?.unitPrice(it) }?.let { Quiet(it.format()) }
+                if (!open && row.count > 1) row.lineTotal?.let { Text("${row.count} Stk. ${it.format()}", style = small, fontWeight = FontWeight.SemiBold) }
+            }
+            Icon(if (open) Icons.Up else Icons.Down, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp, top = 2.dp).size(22.dp))
+        }
+        if (open) {
+            CountAndTotal(row, onCount)
+            stats?.let { ItemHistory(it) }
+            source?.let { HistorySourceNote(it) }
+            // wraps on narrow phones and with large text
+            FlowRow(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                Link(alertLabel(row) ?: "Preisalarm", icon = Icons.Bell, onClick = onAlert)
+                ShopLink(row.webUrl)
+                Link("Entfernen", color = colors.error, onClick = onRemove)
             }
         }
+    }
+}
+
+@Composable
+private fun AlertLabel(text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(Icons.Bell, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp).size(17.dp))
+        Quiet(text)
     }
 }
 
@@ -117,16 +121,16 @@ internal fun BasketRowCard(
 @Composable
 private fun CountAndTotal(row: BasketRow, onCount: (delta: Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedIconButton(onClick = { onCount(-1) }, enabled = row.count > 1, modifier = Modifier.semantics { contentDescription = "Ein Stück weniger" }) { Text("−") }
+        OutlinedIconButton(onClick = { onCount(-1) }, enabled = row.count > 1, shape = MaterialTheme.shapes.small) { Icon(Icons.Minus, contentDescription = "Ein Stück weniger") }
         Text("${row.count}", textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium, modifier = Modifier.widthIn(min = 32.dp).padding(horizontal = 4.dp))
-        OutlinedIconButton(onClick = { onCount(1) }, enabled = row.count < 99, modifier = Modifier.semantics { contentDescription = "Ein Stück mehr" }) { Text("+") }
+        OutlinedIconButton(onClick = { onCount(1) }, enabled = row.count < 99, shape = MaterialTheme.shapes.small) { Icon(Icons.Plus, contentDescription = "Ein Stück mehr") }
         val total = row.lineTotal ?: return@Row
         if (row.count == 1) return@Row
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-            Text("= ${total.format()}", fontWeight = FontWeight.Bold)
+            Text("zusammen ${total.format()}", style = productStyle)
             val regular = Cents(row.priceCents!! * row.count)
             if (total < regular) {
-                Text("statt ${regular.format()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Quiet("statt ${regular.format()}")
             }
         }
     }
@@ -134,11 +138,11 @@ private fun CountAndTotal(row: BasketRow, onCount: (delta: Int) -> Unit) {
 
 /** The price alarm in a few words; null when none is set. */
 private fun alertLabel(row: BasketRow): String? {
-    val target = row.targetPriceCents?.let { Cents(it).format() }
+    val target = row.targetPriceCents?.let { Cents(it).format().replace(' ', '\u00A0') } // no line break after the €
     return when {
-        target != null && row.targetReached -> "🎯 $target erreicht"
-        target != null -> "🔔 bis $target"
-        row.alertMode == AlertMode.DROPS_ONLY.name -> "🔔 nur günstiger"
+        target != null && row.targetReached -> "Alarm: $target erreicht"
+        target != null -> "Alarm bis $target"
+        row.alertMode == AlertMode.DROPS_ONLY.name -> "Meldet nur, wenn es günstiger wird"
         else -> null
     }
 }
@@ -162,7 +166,7 @@ internal fun PriceAlertDialog(row: BasketRow, onSave: (AlertChoice) -> Unit, onD
         title = { Text("Preisalarm") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(row.name + (row.priceCents?.let { " · jetzt ${Cents(it).format()}" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+                Text(row.name + (row.priceCents?.let { ", jetzt ${Cents(it).format()}" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },

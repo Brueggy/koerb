@@ -68,7 +68,7 @@ data class PriceStats(
     /** The most telling thing in one line: a new low, else the change over the shortest period that has one. */
     val headline: PriceHeadline?
         get() {
-            newLow?.let { return PriceHeadline("⬇ Tiefstpreis ${it.sinceText}", cheaper = true) }
+            newLow?.let { return PriceHeadline("Tiefstpreis ${it.sinceText}", cheaper = true) }
             val changed = periods.filter { it.change != null && it.change.value != 0L }.minByOrNull { it.period.ordinal } ?: return null
             return PriceHeadline("${changed.change!!.formatChange()} ${changed.period.sinceText}", cheaper = changed.change.value < 0)
         }

@@ -4,6 +4,7 @@ import at.koerb.ChainSearchResult
 import at.koerb.SearchService
 import at.koerb.compare.SameProduct
 import at.koerb.compare.announcing
+import at.koerb.compare.whereCheapest
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.Product
@@ -88,6 +89,8 @@ data class ScanComparison(
 
     /** Those to mark as cheapest, several on a tie: none when only one chain sells it (nothing to compare with). */
     val winners: Set<Chain> get() = if (buyable.size < 2) emptySet() else cheapestChains.mapTo(LinkedHashSet()) { it.chain }
+
+    val summary: String? get() = whereCheapest(winners, buyable.map { it.chain })
 }
 
 /** Barcode -> reference product -> search every chain in the Bundesland -> best match per chain. */

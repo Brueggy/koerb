@@ -5,19 +5,24 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,8 +33,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import at.koerb.ChainSearchResult
 import at.koerb.compare.BasketComparison
@@ -38,16 +45,17 @@ import at.koerb.compare.ChainPrice
 import at.koerb.compare.ProductComparison
 import at.koerb.compare.ResultOrder
 import at.koerb.compare.cheapestFirst
+import at.koerb.compare.namesOf
 import at.koerb.compare.verdict
 import at.koerb.model.Chain
 import at.koerb.model.Offer
 import at.koerb.model.PriceScope
 import at.koerb.refresh.RefreshPolicy
+import kotlin.time.Clock
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.todayIn
-import kotlin.time.Clock
 
 // ---------------------------------------------------------------- search results: a section per chain, or cheapest first
 
@@ -71,28 +79,45 @@ private sealed interface ResultRow {
     data class Title(val text: String) : ResultRow {
         override val key get() = "t-$text"
     }
+    data object Hint : ResultRow {
+        override val key get() = "hint"
+    }
+    /** After everything else: some shops show less online than they sell. */
+    data class Photo(val chains: List<Chain>) : ResultRow {
+        override val key get() = "photo"
+    }
 }
+
+private const val HINT = "Tippe auf einen Treffer, um seinen Preis überall zu vergleichen."
 
 private fun ChainSearchResult.hits(): List<Offer> = offers.ifEmpty { similar }
 
 /** Every chain's section. A collapsed one keeps showing what's already in the basket, so a choice stays visible. */
 private fun sections(results: List<ChainSearchResult>, inBasket: Set<String>, collapsed: Set<Chain>, showAll: Set<Chain>): List<ResultRow> = buildList {
+    if (results.any { it.hits().isNotEmpty() }) add(ResultRow.Hint)
     for (result in results) {
         val hits = result.hits()
         val chainCollapsed = result.chain in collapsed
         add(ResultRow.Header(result, chainCollapsed, hits.count { it.product.key.asString() in inBasket }))
         if (hits.isEmpty()) {
-            if (result.error == null) result.chain.rangeNote?.let { add(ResultRow.Note(result.chain, "$it $PHOTO_TIP")) }
             continue
         }
         if (chainCollapsed) {
             hits.filter { it.product.key.asString() in inBasket }.forEach { add(ResultRow.Hit(it)) }
             continue
         }
+        // said once for the shop instead of below each of its products
+        if (result.chain == Chain.MPREIS) add(ResultRow.Note(result.chain, "Die Preise können je Filiale abweichen."))
         val visible = if (result.chain in showAll) hits else hits.take(FIRST_HITS) + hits.drop(FIRST_HITS).filter { it.product.key.asString() in inBasket }
         visible.forEach { add(ResultRow.Hit(it)) }
         if (visible.size < hits.size) add(ResultRow.More(result.chain, hits.size - visible.size))
     }
+    addPhotoTip(results)
+}
+
+private fun MutableList<ResultRow>.addPhotoTip(results: List<ChainSearchResult>) {
+    val without = results.filter { it.chain.needsPhotos && it.error == null && it.hits().isEmpty() }.map { it.chain }
+    if (without.isNotEmpty()) add(ResultRow.Photo(without))
 }
 
 /** One list for all chains. Those that didn't answer are named first: the cheapest price may be theirs. */
@@ -104,6 +129,7 @@ private fun cheapest(results: List<ChainSearchResult>, order: ResultOrder, hidde
         group.offers.forEach { add(ResultRow.Hit(it)) }
     }
     if (ordered.groups.isEmpty()) add(ResultRow.Title(if (hidden.isEmpty()) "Nichts gefunden" else "Nichts gefunden oder alles ausgeblendet"))
+    addPhotoTip(results)
 }
 
 /** Sorting, a chip for each chain (to jump to its section, or to leave it out of the sorted list), then the hits. */
@@ -121,6 +147,7 @@ internal fun SearchResults(
     listState: LazyListState,
     onToggleBasket: (Offer) -> Unit,
     onCompare: (Offer) -> Unit,
+    onPhoto: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val byChain = order == ResultOrder.MATCH
@@ -150,22 +177,34 @@ internal fun SearchResults(
         }
         if (waiting.isNotEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-            Text("Es fehlt noch: " + waiting.joinToString { it.displayName }, style = MaterialTheme.typography.bodySmall)
+            Quiet("Es fehlt noch: " + waiting.joinToString { it.displayName }, modifier = Modifier.padding(top = 4.dp))
         }
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(rows, key = { it.key }) { row ->
                 when (row) {
                     is ResultRow.Header -> ChainHeader(row, onToggleCollapsed)
-                    is ResultRow.Hit -> OfferCard(
-                        row.offer,
-                        note = null,
-                        inBasket = row.offer.product.key.asString() in inBasket,
-                        onToggleBasket = onToggleBasket,
-                        onCompare = onCompare,
-                    )
-                    is ResultRow.Note -> Text(row.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
-                    is ResultRow.Title -> Text(row.text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
-                    is ResultRow.More -> TextButton(onClick = { onShowAll(row.chain) }) { Text("${row.hidden} weitere anzeigen") }
+                    is ResultRow.Hit -> {
+                        val product = row.offer.product
+                        OfferRow(
+                            row.offer,
+                            title = product.name,
+                            notes = listOfNotNull(
+                                listOfNotNull(product.key.chain.displayName.takeIf { !byChain }, product.quantity?.label()).joinToString().ifEmpty { null },
+                                scopeNote(product.key.chain.takeIf { !byChain }, row.offer.scope),
+                            ),
+                            inBasket = product.key.asString() in inBasket,
+                            onToggleBasket = onToggleBasket,
+                            onCompare = onCompare,
+                        )
+                    }
+                    ResultRow.Hint -> Quiet(HINT, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+                    is ResultRow.Note -> Quiet(row.text, modifier = Modifier.padding(bottom = 8.dp))
+                    is ResultRow.Title -> Text(row.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+                    is ResultRow.Photo -> PhotoTip(row.chains, onPhoto)
+                    is ResultRow.More -> Column {
+                        Line()
+                        Link("${row.hidden} weitere von ${row.chain.displayName} zeigen") { onShowAll(row.chain) }
+                    }
                 }
             }
         }
@@ -181,11 +220,12 @@ private fun OrderChip(order: ResultOrder, onSortBy: (ResultOrder) -> Unit) {
             ResultOrder.PRICE -> "Preis"
             ResultOrder.UNIT_PRICE -> "Grundpreis"
         }
-        FilterChip(selected = order != ResultOrder.MATCH, onClick = { open = true }, label = { Text("⇅ $label") })
+        FilterChip(selected = order != ResultOrder.MATCH, onClick = { open = true }, label = { Text(label) }, leadingIcon = { Icon(Icons.Sort, contentDescription = null, modifier = Modifier.size(18.dp)) })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             ResultOrder.entries.forEach { choice ->
                 DropdownMenuItem(
-                    text = { Text((if (choice == order) "✓ " else "") + choice.label) },
+                    text = { Text(choice.label) },
+                    trailingIcon = if (choice == order) ({ Icon(Icons.Check, contentDescription = "ausgewählt") }) else null,
                     onClick = {
                         open = false
                         onSortBy(choice)
@@ -197,16 +237,28 @@ private fun OrderChip(order: ResultOrder, onSortBy: (ResultOrder) -> Unit) {
 }
 
 /** A shop that shows nothing but offers may well sell what it doesn't show. */
-private val Chain.notFoundText: String get() = if (listsOnlyOffers) "derzeit nicht im Angebot" else "online nicht gefunden"
+internal val Chain.notFoundText: String get() = if (listsOnlyOffers) "derzeit nicht im Angebot" else "online nicht gefunden"
 
-internal fun notFoundSentence(chain: Chain): String =
-    listOfNotNull(chain.notFoundText.replaceFirstChar(Char::uppercase) + ".", chain.rangeNote, PHOTO_TIP.takeIf { chain.needsPhotos }).joinToString(" ")
+/** Shops that show less online than they sell: a way to their prices, and on request the reason. */
+@Composable
+internal fun PhotoTip(without: List<Chain>, onPhoto: () -> Unit, explain: Boolean = true) {
+    val chains = without.filter { it.needsPhotos }
+    if (chains.isEmpty()) return
+    Column(Modifier.padding(bottom = 16.dp)) {
+        Line()
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
+            Quiet("Im Geschäft gesehen?")
+            Link("Preis vom Foto lesen", onClick = onPhoto)
+        }
+        if (explain) Explanation("Warum bei ${namesOf(chains)} etwas fehlt", rangeNotes(chains))
+    }
+}
 
-private const val PHOTO_TIP = "Tipp: Preis vom Foto."
+private fun rangeNotes(chains: List<Chain>): String = chains.mapNotNull { it.rangeNote }.joinToString(" ")
 
 /** What to know about a price that you can't simply pay today; null if you can. */
 internal fun availabilityNote(chain: Chain?, scope: PriceScope?, available: Boolean, today: LocalDate = todayInVienna()): String? = when {
-    scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot · Normalpreis vom ${formatDay(scope.named)}" +
+    scope is PriceScope.NormalPrice -> "derzeit nicht im Angebot, Normalpreis vom ${formatDay(scope.named)}" +
         mayHaveChanged(scope.named, today)
     scope is PriceScope.Seen && available -> scope.source() + mayHaveChanged(scope.day, today)
     available -> null
@@ -229,30 +281,35 @@ internal fun todayInVienna(): LocalDate = Clock.System.todayIn(RefreshPolicy.ZON
 private fun ChainHeader(row: ResultRow.Header, onToggle: (Chain) -> Unit) {
     val result = row.result
     val hits = result.hits().size
+    if (hits == 0) return ShopLine(result.chain.displayName, result.error ?: result.chain.notFoundText)
     val summary = when {
-        result.error != null -> "– ${result.error}"
-        hits == 0 -> "· ${result.chain.notFoundText}"
-        result.offers.isEmpty() -> "· ${result.chain.notFoundText}, $hits ähnliche"
-        result.offers.all { it.isNormalPrice } -> "· ${result.chain.notFoundText}, " + if (hits == 1) "Normalpreis bekannt" else "$hits Normalpreise"
-        result.offers.all { it.isRemembered } -> "· ${result.chain.notFoundText}, " + if (hits == 1) "Preis bekannt" else "$hits Preise bekannt"
-        else -> "· $hits Treffer"
+        // open, each product says it itself
+        !row.collapsed && result.offers.isNotEmpty() -> "$hits Treffer"
+        result.offers.isEmpty() -> "${result.chain.notFoundText}, $hits ähnliche"
+        result.offers.all { it.isNormalPrice } -> "${result.chain.notFoundText}, " + if (hits == 1) "Normalpreis bekannt" else "$hits Normalpreise"
+        result.offers.all { it.isRemembered } -> "${result.chain.notFoundText}, " + if (hits == 1) "Preis bekannt" else "$hits Preise bekannt"
+        else -> "$hits Treffer"
     }
-    val selected = if (row.selected > 0) " · ${row.selected} im Korb" else ""
-    val arrow = when {
-        hits == 0 -> ""
-        row.collapsed -> "▸ "
-        else -> "▾ "
+    Column {
+        Line()
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (row.collapsed) "Aufklappen" else "Zuklappen") { onToggle(result.chain) }.padding(top = 18.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(result.chain.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Quiet(
+                listOfNotNull(result.error, summary, "${row.selected} im Korb".takeIf { row.selected > 0 }).joinToString(),
+                modifier = Modifier.weight(1f).padding(top = 2.dp),
+                textAlign = TextAlign.End,
+            )
+            Icon(if (row.collapsed) Icons.Down else Icons.Up, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        }
     }
-    Text(
-        "$arrow${result.chain.displayName} $summary$selected",
-        style = MaterialTheme.typography.titleSmall,
-        modifier = Modifier.fillMaxWidth()
-            .let { if (hits > 0) it.clickable { onToggle(result.chain) } else it }
-            .padding(top = 14.dp, bottom = 4.dp),
-    )
 }
 
 // ---------------------------------------------------------------- one product in every chain
+
+internal const val BACK_TO_HITS = "Zurück zu den Treffern"
 
 @Composable
 internal fun ProductComparisonView(
@@ -260,43 +317,38 @@ internal fun ProductComparisonView(
     inBasket: Set<String>,
     onToggleBasket: (Offer) -> Unit,
     onBack: () -> Unit,
+    onPhoto: () -> Unit,
 ) {
     val reference = comparison.reference.product
+    val without = comparison.chains.filter { it.match == null && it.error == null }.map { it.chain }.filter { it.needsPhotos }
     LazyColumn(Modifier.fillMaxSize().padding(top = 4.dp)) {
-        item(key = "back") { TextButton(onClick = onBack) { Text("‹ Zurück zu den Treffern") } }
         item(key = "reference") {
-            Column {
-                Text(reference.name, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    listOfNotNull(reference.brand, reference.quantity?.label()).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    "Dieselbe Marke und dasselbe Produkt in jeder Kette, günstigste zuerst. Mengenaktionen (1+1, ab 2 Stk.) " +
-                        "sind eingerechnet. Ohne Barcode vergleicht Körb die Namen: unsichere Treffer sind markiert.",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp),
+            BackTitle(fullName(reference), onBack, backTo = BACK_TO_HITS, below = listOfNotNull(reference.quantity?.label(), comparison.summary).joinToString().ifEmpty { null })
+        }
+        items(comparison.chains, key = { it.chain.name }) { chainPrice ->
+            val match = chainPrice.match
+            val name = chainPrice.chain.displayName
+            when {
+                chainPrice.error != null -> ShopLine(name, chainPrice.error)
+                match == null -> ShopLine(name, chainPrice.chain.notFoundText)
+                else -> OfferRow(
+                    match.offer,
+                    title = name,
+                    notes = listOfNotNull(match.offer.product.name, comparisonNote(comparison, chainPrice), scopeNote(chainPrice.chain, match.offer.scope)),
+                    inBasket = match.offer.product.key.asString() in inBasket,
+                    onToggleBasket = onToggleBasket,
                 )
             }
         }
-        items(comparison.chains, key = { it.chain.name }) { chainPrice ->
-            Column(Modifier.padding(top = 10.dp)) {
-                Text(chainPrice.chain.displayName, style = MaterialTheme.typography.titleSmall)
-                val match = chainPrice.match
-                when {
-                    chainPrice.error != null -> Text(chainPrice.error, style = MaterialTheme.typography.bodySmall)
-                    match == null -> Text(
-                        notFoundSentence(chainPrice.chain),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    else -> OfferCard(
-                        match.offer,
-                        note = comparisonNote(comparison, chainPrice),
-                        inBasket = match.offer.product.key.asString() in inBasket,
-                        onToggleBasket = onToggleBasket,
-                        onCompare = null,
-                    )
-                }
+        item(key = "photo") { PhotoTip(without, onPhoto, explain = false) }
+        item(key = "explanation") {
+            Column(Modifier.padding(bottom = 16.dp)) {
+                if (without.isEmpty()) Line()
+                Explanation(
+                    "So vergleicht Körb",
+                    "Körb sucht dieselbe Marke und dasselbe Produkt in jeder Kette und stellt das günstigste nach oben. Mengenaktionen " +
+                        "(1+1, ab 2 Stk.) sind eingerechnet. Ohne Barcode vergleicht Körb die Namen, unsichere Treffer sind markiert. " + rangeNotes(without),
+                )
             }
         }
     }
@@ -305,36 +357,34 @@ internal fun ProductComparisonView(
 private fun comparisonNote(comparison: ProductComparison, chainPrice: ChainPrice): String? {
     val match = chainPrice.match ?: return null
     return listOfNotNull(
-        when {
-            comparison.chains.count { it.match != null } == 1 -> "nur hier gefunden"
-            comparison.samePriceEverywhere -> "überall gleich teuer"
-            chainPrice.chain in comparison.winners -> "★ am günstigsten"
-            else -> null
-        },
         "gleicher Barcode".takeIf { match.sameGtin && chainPrice.chain != comparison.reference.product.key.chain },
         "unsicher, bitte prüfen".takeIf { !match.certain },
-        match.sizeNote,
-    ).joinToString(" · ").ifEmpty { null }
+        match.sizeNote?.let { note -> listOfNotNull(note, match.offer.product.quantity?.label()).joinToString(": ") },
+    ).joinToString().ifEmpty { null }
 }
 
 // ---------------------------------------------------------------- whole basket
 
+/** The answer to "Günstigsten Markt finden": where, for how much, and what the other chains ask. */
 @Composable
-internal fun BasketCompareCard(state: BasketCompareState, onClose: () -> Unit) {
+internal fun BasketCompareView(state: BasketCompareState, onClose: () -> Unit) {
     if (state == BasketCompareState.None) return
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Text("Günstigster Markt für deinen Korb", style = MaterialTheme.typography.titleMedium)
-            when (state) {
-                BasketCompareState.None -> Unit
-                is BasketCompareState.Running -> Text(
-                    "Vergleiche… ${state.done} von ${state.total} Produkten (jede Kette höchstens 1 Anfrage pro Sekunde)",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                is BasketCompareState.Failed -> Text("Fehler: ${state.message}", style = MaterialTheme.typography.bodySmall)
-                is BasketCompareState.Done -> BasketCompareResult(state.comparison)
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.onSurface)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val best = (state as? BasketCompareState.Done)?.comparison?.verdict()?.best
+            Quiet(if (best?.compared == true) "Alles zusammen am günstigsten" else "Günstigster Markt für deinen Korb", modifier = Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight())
+            if (state !is BasketCompareState.Running) IconButton(onClick = onClose) { Icon(Icons.Close, contentDescription = "Vergleich schließen") }
+        }
+        when (state) {
+            BasketCompareState.None -> Unit
+            is BasketCompareState.Running -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("${state.done} von ${state.total} Produkten verglichen", modifier = Modifier.padding(top = 8.dp))
+                Quiet("Körb fragt jede Kette höchstens einmal pro Sekunde.")
             }
-            if (state !is BasketCompareState.Running) TextButton(onClick = onClose) { Text("Schließen") }
+            is BasketCompareState.Failed -> Text("Fehler: ${state.message}")
+            is BasketCompareState.Done -> BasketCompareResult(state.comparison)
         }
     }
 }
@@ -343,20 +393,27 @@ internal fun BasketCompareCard(state: BasketCompareState, onClose: () -> Unit) {
 private fun BasketCompareResult(comparison: BasketComparison) {
     val n = comparison.items.size
     val verdict = comparison.verdict()
-    Text(verdict.headline, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-    verdict.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-    Text(
-        "Verglichen wird dieselbe Marke und dasselbe Produkt. Andere Packungsgrößen sind auf deine Größe umgerechnet (→). " +
-            "Antippen zeigt die Produkte.",
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
-    )
-    comparison.ranked.forEach { ChainBasketRow(it, n) }
-    comparison.chains.filter { it.found.isEmpty() }.forEach { chain ->
-        Text(
-            "${chain.chain.displayName}: " + (chain.error ?: if (chain.chain.listsOnlyOffers) "nichts davon im Angebot" else "nichts davon gefunden"),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp),
+    val best = verdict.best
+    if (best == null) {
+        Text(verdict.headline, style = MaterialTheme.typography.titleMedium)
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(best.names, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            PriceTag(best.total.format(), MaterialTheme.typography.headlineSmall, offer = best.compared)
+        }
+        Quiet("für ${best.items}")
+    }
+    verdict.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+    Column(Modifier.padding(top = 14.dp)) {
+        comparison.ranked.forEach { ChainBasketRow(it, n) }
+        comparison.chains.filter { it.found.isEmpty() }.forEach { chain ->
+            ShopLine(chain.chain.displayName, chain.error ?: if (chain.chain.listsOnlyOffers) "nichts davon im Angebot" else "nichts davon gefunden")
+        }
+        Line()
+        Explanation(
+            "So vergleicht Körb",
+            "Körb vergleicht dieselbe Marke und dasselbe Produkt. Andere Packungsgrößen sind auf deine Größe umgerechnet (→). " +
+                "Tippe auf eine Kette, um ihre Produkte zu sehen.",
         )
     }
 }
@@ -364,41 +421,37 @@ private fun BasketCompareResult(comparison: BasketComparison) {
 @Composable
 private fun ChainBasketRow(chain: ChainBasket, items: Int) {
     var open by remember(chain.chain) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp)) {
-        Row {
-            Text((if (open) "▾ " else "▸ ") + chain.chain.displayName, modifier = Modifier.weight(1f))
-            Text(chain.total.format(), fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Weniger zeigen" else "Produkte zeigen") { open = !open }) {
+        Line()
+        Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(chain.chain.displayName, style = productStyle)
+                Quiet("${chain.found.size} von $items Produkten" + if (chain.uncertain > 0) ", davon ${chain.uncertain} unsicher" else "")
+                if (chain.missing.isNotEmpty()) Quiet("Es fehlt: " + chain.missing.joinToString { it.name })
+                if (chain.atNormalPrice > 0) Quiet("${chain.atNormalPrice} nicht im Angebot, zum Normalpreis")
+                if (chain.fromPhotos > 0) Quiet("${chain.fromPhotos} von deinen Fotos")
+                if (chain.dealTotal < chain.total) Quiet("Mit allen Mengenaktionen ${chain.dealTotal.format()}")
+            }
+            Text(chain.total.format(), style = priceStyle)
+            Icon(if (open) Icons.Up else Icons.Down, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(22.dp))
         }
-        Text(
-            buildString {
-                append("${chain.found.size} von $items Produkten")
-                if (chain.uncertain > 0) append(", davon ${chain.uncertain} unsicher")
-                if (chain.atNormalPrice > 0) append(" · ${chain.atNormalPrice} nicht im Angebot, zum Normalpreis")
-                if (chain.fromPhotos > 0) append(" · ${chain.fromPhotos} von deinen Fotos")
-                if (chain.dealTotal < chain.total) append(" · mit allen Mengenaktionen ${chain.dealTotal.format()}")
-                if (chain.missing.isNotEmpty()) append(" · fehlt: " + chain.missing.joinToString { it.name })
-            },
-            style = MaterialTheme.typography.bodySmall,
-        )
         if (open) {
             chain.found.forEach { (key, match) ->
                 val offer = match.offer
                 val count = chain.count(key)
-                Row(Modifier.padding(start = 12.dp, top = 2.dp)) {
-                    Text(
-                        listOfNotNull(
-                            (if (count > 1) "$count × " else "") + offer.product.name,
+                Row(Modifier.padding(start = 16.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text((if (count > 1) "$count × " else "") + offer.product.name, style = MaterialTheme.typography.bodySmall)
+                        val facts = listOfNotNull(
                             offer.product.quantity?.label(),
                             offer.multiBuy?.label(),
                             "nicht im Angebot".takeIf { offer.isNormalPrice },
                             (offer.scope as? PriceScope.Seen)?.source(),
                             "unsicher".takeIf { !match.certain },
                             match.sizeNote,
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.padding(start = 8.dp))
+                        )
+                        if (facts.isNotEmpty()) Quiet(facts.joinToString())
+                    }
                     Text(
                         if (match.isConverted) "${offer.price.format()} → ${match.costFor(count).format()}" else match.costFor(count).format(),
                         style = MaterialTheme.typography.bodySmall,

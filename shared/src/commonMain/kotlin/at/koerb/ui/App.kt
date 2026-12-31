@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,9 +19,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,10 +29,13 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -41,6 +45,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,18 +58,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import at.koerb.AppContainer
 import at.koerb.MissingPermission
 import at.koerb.PlatformActions
 import at.koerb.data.BasketHistory
+import at.koerb.data.KoerbRepository
 import at.koerb.data.lineTotal
 import at.koerb.history.BasketStats
-import at.koerb.data.KoerbRepository
 import at.koerb.model.Bundesland
 import at.koerb.model.Cents
 import at.koerb.model.Chain
@@ -77,11 +85,13 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.crossfade
+import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.daysUntil
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Instant
 
 @Composable
 fun App(container: AppContainer, platform: PlatformActions) {
@@ -112,14 +122,23 @@ fun App(container: AppContainer, platform: PlatformActions) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                NavigationBar {
-                    Tab.entries.forEach { t ->
-                        NavigationBarItem(
-                            selected = tab == t,
-                            onClick = { tab = t },
-                            icon = { Text(t.icon) },
-                            label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
+                Column {
+                    Line()
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                        Tab.entries.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t,
+                                onClick = { tab = t },
+                                icon = { Icon(t.icon, contentDescription = null) },
+                                // a little smaller where large text wouldn't fit
+                                label = { Text(t.label, maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = MaterialTheme.typography.labelMedium.fontSize, stepSize = 0.5.sp)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = Color.Transparent,
+                                ),
+                            )
+                        }
                     }
                 }
             },
@@ -167,50 +186,25 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
     }
     val submitSearch: () -> Unit = {
         if (model.canSearch) {
+            message = null
             focusManager.clearFocus() // closes the keyboard, which would cover half of the results
             model.submit()
         }
     }
 
+    val scan = { model.scan(platform::scanBarcode) }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = model.query,
-                onValueChange = { model.query = it },
-                modifier = Modifier.weight(1f),
-                label = { Text("Produkt suchen") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = submitSearch,
-                enabled = model.canSearch,
-            ) { Text("Suchen") }
+        Row(Modifier.padding(top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            SearchField(model.query, onChange = { model.query = it }, onSearch = submitSearch, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = scan, enabled = model.state != SearchState.Loading) { Icon(Icons.Barcode, contentDescription = "Barcode scannen") }
+            IconButton(onClick = photoModel::open) { Icon(Icons.Camera, contentDescription = "Preis vom Foto lesen") }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { model.scan(platform::scanBarcode) },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                enabled = model.state != SearchState.Loading,
-            ) { Text("📷 Barcode scannen", textAlign = TextAlign.Center) }
-            OutlinedButton(
-                onClick = photoModel::open,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-            ) { Text("🧾 Preis vom Foto", textAlign = TextAlign.Center) }
-        }
-        (model.hint ?: message)?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+        (model.hint ?: message)?.let { Quiet(it, modifier = Modifier.padding(vertical = 4.dp)) }
 
         when (val s = model.state) {
-            SearchState.Idle -> Text(
-                "Suche ein Produkt oder scanne einen Barcode. Gesucht wird in allen Ketten deines Bundeslands. " +
-                    "Tippe auf ein Produkt, um seinen Preis in allen Ketten zu vergleichen.\n\n" +
-                    "Was HOFER, Lidl und PENNY nur im Geschäft zeigen, kann Körb vom Foto eines Kassenbons oder Preisschilds lesen.",
-                modifier = Modifier.padding(top = 16.dp),
-            )
+            SearchState.Idle -> SearchStart(onScan = scan, onPhoto = photoModel::open)
             SearchState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))
             is SearchState.Failed -> Text("Fehler: ${s.message}", modifier = Modifier.padding(top = 16.dp))
             is SearchState.Results -> SearchResults(
@@ -226,105 +220,105 @@ private fun SearchScreen(container: AppContainer, platform: PlatformActions, onR
                 listState = model.listState,
                 onToggleBasket = toggleBasket,
                 onCompare = { model.compare(it) },
+                onPhoto = photoModel::open,
             )
-            is SearchState.Comparison -> ComparisonView(s.comparison, inBasket, toggleBasket)
-            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = model::back)
+            is SearchState.Comparison -> ComparisonView(s.comparison, inBasket, toggleBasket, onBack = model::back, onPhoto = photoModel::open)
+            is SearchState.Compare -> ProductComparisonView(s.comparison, inBasket, toggleBasket, onBack = model::back, onPhoto = photoModel::open)
+        }
+    }
+}
+
+/** One line for everything there is to type. The keyboard's search key starts the search, and so does the magnifier. */
+@Composable
+private fun SearchField(text: String, onChange: (String) -> Unit, onSearch: () -> Unit, modifier: Modifier) {
+    TextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = modifier,
+        placeholder = { Text("Produkt suchen", maxLines = 1) },
+        leadingIcon = { IconButton(onClick = onSearch) { Icon(Icons.Search, contentDescription = "Suchen") } },
+        trailingIcon = if (text.isEmpty()) null else ({ IconButton(onClick = { onChange("") }) { Icon(Icons.Close, contentDescription = "Suchfeld leeren") } }),
+        singleLine = true,
+        shape = MaterialTheme.shapes.small,
+        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+    )
+}
+
+/** Before the first search: what the two icons beside the field are for. */
+@Composable
+private fun SearchStart(onScan: () -> Unit, onPhoto: () -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
+        Text("Körb sucht in allen Ketten deines Bundeslands. Tippe auf einen Treffer, um seinen Preis überall zu vergleichen.", modifier = Modifier.padding(bottom = 16.dp))
+        StartRow(Icons.Barcode, "Barcode scannen", "Findet das Produkt ohne Tippen.", onScan)
+        StartRow(Icons.Camera, "Preis vom Foto lesen", "Für alles, was HOFER, Lidl und PENNY nur im Geschäft zeigen: vom Kassenbon oder Preisschild.", onPhoto)
+        Line()
+    }
+}
+
+@Composable
+private fun StartRow(icon: ImageVector, title: String, text: String, onClick: () -> Unit) {
+    Line()
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 14.dp)) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 14.dp))
+        Column {
+            Text(title, style = productStyle)
+            Quiet(text)
         }
     }
 }
 
 @Composable
-private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, onToggleBasket: (Offer) -> Unit) {
-    val winners = comparison.winners
-    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
+private fun ComparisonView(comparison: ScanComparison, inBasket: Set<String>, onToggleBasket: (Offer) -> Unit, onBack: () -> Unit, onPhoto: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize().padding(top = 4.dp)) {
         item(key = "reference") {
-            val ref = comparison.reference
-            Text(
-                ref?.let { listOfNotNull(it.brand, it.name, it.quantity?.label()).joinToString(" · ") }
-                    ?: "Barcode ${comparison.gtin} – nicht in Open Food Facts, Suche nach Barcode",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            val reference = comparison.reference
+            if (reference == null) {
+                BackTitle("Barcode ${comparison.gtin}", onBack, backTo = BACK_TO_HITS, below = "Steht nicht in Open Food Facts, deshalb sucht Körb nur nach der Nummer.")
+            } else {
+                BackTitle(fullName(reference.name, reference.brand), onBack, backTo = BACK_TO_HITS, below = listOfNotNull(reference.quantity?.label(), comparison.summary).joinToString().ifEmpty { null })
+            }
         }
-        items(comparison.chains, key = { it.chain.name }) { chainResult ->
-            Column(Modifier.padding(top = 12.dp)) {
-                Text(chainResult.chain.displayName, style = MaterialTheme.typography.titleSmall)
-                val best = chainResult.best
+        comparison.chains.forEach { result ->
+            val best = result.best
+            val name = result.chain.displayName
+            item(key = result.chain.name) {
                 when {
-                    chainResult.error != null -> Text(chainResult.error, style = MaterialTheme.typography.bodySmall)
-                    best == null -> Text(notFoundSentence(chainResult.chain), style = MaterialTheme.typography.bodySmall)
-                    else -> OfferCard(
+                    result.error != null -> ShopLine(name, result.error)
+                    best == null -> ShopLine(name, result.chain.notFoundText)
+                    else -> OfferRow(
                         best.offer,
-                        note = matchNote(best, chainResult.chain in winners, sizeKnown = comparison.reference?.quantity != null, unsure = chainResult.unsure),
+                        title = name,
+                        notes = listOfNotNull(
+                            best.offer.product.name,
+                            matchNote(best, sizeKnown = comparison.reference?.quantity != null, unsure = result.unsure),
+                            scopeNote(result.chain, best.offer.scope),
+                        ),
                         inBasket = best.offer.product.key.asString() in inBasket,
                         onToggleBasket = onToggleBasket,
                     )
                 }
-                chainResult.alternatives.filter { it.score >= 0.2 }.take(2).forEach {
-                    OfferCard(it.offer, note = "ähnlich", inBasket = it.offer.product.key.asString() in inBasket, onToggleBasket = onToggleBasket)
-                }
             }
-        }
-    }
-}
-
-private fun matchNote(match: Match, cheapest: Boolean, sizeKnown: Boolean, unsure: Boolean): String = buildString {
-    if (cheapest) append("★ am günstigsten · ")
-    append(if (match.sameGtin) "gleicher Barcode" else "Übereinstimmung ${(match.score * 100).toInt()} %")
-    if (unsure) append(" · unsicher, bitte prüfen")
-    if (sizeKnown && !match.sameSize && match.offer.product.quantity != null) append(" · andere Größe")
-}
-
-/** A chain's offer. Tapping it compares its price in every chain when [onCompare] is given. */
-@Composable
-internal fun OfferCard(
-    offer: Offer,
-    note: String?,
-    inBasket: Boolean = false,
-    onToggleBasket: ((Offer) -> Unit)? = null,
-    onCompare: ((Offer) -> Unit)? = null,
-) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).let { if (onCompare != null) it.clickable { onCompare(offer) } else it }) {
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ProductImage(offer.product.imageUrl)
-            Column(Modifier.weight(1f)) {
-                Text(offer.product.name, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOfNotNull(offer.product.key.chain.displayName, offer.product.quantity?.label(), scopeNote(offer.product.key.chain, offer.scope), note).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
+            items(result.alternatives.filter { it.score >= 0.2 }.take(2), key = { it.offer.product.key.asString() }) {
+                OfferRow(
+                    it.offer,
+                    title = it.offer.product.name,
+                    notes = listOf(listOfNotNull("ähnlich, bei $name", it.offer.product.quantity?.label()).joinToString()),
+                    inBasket = it.offer.product.key.asString() in inBasket,
+                    onToggleBasket = onToggleBasket,
                 )
-                if (offer.isPromo || offer.promoText != null) {
-                    Text(
-                        listOfNotNull(offer.promoText, offer.regularPrice?.let { "statt ${it.format()}" }).joinToString(" "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                availabilityNote(offer.product.key.chain, offer.scope, offer.available)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(offer.price.format(), style = MaterialTheme.typography.titleMedium)
-                offer.unitPrice?.let { Text(it.format(), style = MaterialTheme.typography.bodySmall) }
-                offer.multiBuy?.let { deal ->
-                    Text(
-                        "${deal.pricePerItem.format()}/Stk. ab ${deal.quantity}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    offer.bestUnitPrice?.let { Text(it.format(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (onCompare != null) TextButton(onClick = { onCompare(offer) }) { Text("Preise vergleichen") } else ShopLink(offer.product.webUrl)
-            Spacer(Modifier.weight(1f))
-            if (onToggleBasket != null) {
-                TextButton(onClick = { onToggleBasket(offer) }) { Text(if (inBasket) "✓ Im Korb" else "+ Korb") }
-            }
-        }
-        }
+        item(key = "photo") { PhotoTip(comparison.chains.filter { it.best == null }.map { it.chain }, onPhoto) }
     }
 }
+
+private fun matchNote(match: Match, sizeKnown: Boolean, unsure: Boolean): String = listOfNotNull(
+    if (match.sameGtin) "gleicher Barcode" else "Übereinstimmung ${(match.score * 100).toInt()} %",
+    "unsicher, bitte prüfen".takeIf { unsure },
+    match.offer.product.quantity?.takeIf { sizeKnown && !match.sameSize }?.let { "andere Größe: ${it.label()}" },
+).joinToString()
 
 // ---------------------------------------------------------------- Korb
 
@@ -370,13 +364,8 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
     val visibleRows = if (filter == null) rows else rows.filter { it.chain == filter }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Zuletzt geprüft: " + (lastRefresh?.let(::formatLocal) ?: "noch nie"),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Button(
+        ScreenTitle("Korb") {
+            TextButton(
                 onClick = {
                     asked = true
                     platform.requestRefresh()
@@ -384,55 +373,53 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
                 enabled = !checking && rows.isNotEmpty(),
             ) { Text("Jetzt prüfen") }
         }
+        Quiet(lastRefresh?.let { "Zuletzt geprüft ${formatChecked(it)}" } ?: "Noch nicht geprüft. Körb prüft täglich um 07:15 oder beim ersten Öffnen am Tag.")
         if (rows.isNotEmpty() && MissingPermission.NOTIFICATIONS in missing) MissingPermissionNote(MissingPermission.NOTIFICATIONS, platform)
-        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
-        if (noConnection) Text("Körb prüft, sobald das Handy eine Internetverbindung hat.", style = MaterialTheme.typography.bodySmall)
-        Text("Automatisch täglich um 07:15 oder beim ersten Öffnen am Tag.", style = MaterialTheme.typography.bodySmall)
+        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+        if (noConnection) Quiet("Körb prüft, sobald das Handy eine Internetverbindung hat.", modifier = Modifier.padding(top = 4.dp))
+        if (rows.isEmpty()) Text("Dein Korb ist leer. Füge Produkte in der Suche mit dem Plus hinzu.", modifier = Modifier.padding(top = 24.dp))
 
-        if (rows.isEmpty()) {
-            Text("Dein Korb ist leer. Füge Produkte über Suche oder Scan hinzu.", modifier = Modifier.padding(top = 24.dp))
-        } else {
-            val totals = rows.filter { it.priceCents != null && it.available != false }
-                .groupBy { it.chain }
-                .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.lineTotal!!.value }).format()} (${items.size})" }
-            Text("Summe je Kette: " + totals.joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-            OutlinedButton(
-                onClick = { compareModel.start(rows.size) },
-                enabled = compareState !is BasketCompareState.Running,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            ) { Text("🏆 Günstigsten Markt für den Korb finden") }
-            if (compareState is BasketCompareState.Running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+        LazyColumn(Modifier.fillMaxSize().padding(top = 12.dp), state = listState, contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (compareState != BasketCompareState.None) {
+                item(key = "basket-compare") { BasketCompareView(compareState, onClose = compareModel::close) }
+            }
+            val unchecked = rows.mapNotNull { row -> problems?.reasonFor(row)?.let { chainName(row.chain) to it } }.toMap()
+            if (unchecked.isNotEmpty()) item(key = "refresh-problems") { RefreshProblems(unchecked) }
             if (chainCounts.size > 1) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = filter == null, onClick = { model.chain = null }, label = { Text("Alle ${rows.size}") })
-                    chainCounts.forEach { (chain, count) ->
-                        FilterChip(
-                            selected = filter == chain,
-                            onClick = { model.chain = if (filter == chain) null else chain },
-                            label = { Text("${chainName(chain)} $count") },
-                        )
+                item(key = "chains") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = filter == null, onClick = { model.chain = null }, label = { Text("Alle ${rows.size}") })
+                        chainCounts.forEach { (chain, count) ->
+                            FilterChip(
+                                selected = filter == chain,
+                                onClick = { model.chain = if (filter == chain) null else chain },
+                                label = { Text("${chainName(chain)} $count") },
+                            )
+                        }
                     }
                 }
             }
-        }
-        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (compareState != BasketCompareState.None) {
-                item(key = "basket-compare") { BasketCompareCard(compareState, onClose = compareModel::close) }
-            }
-            val unchecked = rows.mapNotNull { row -> problems?.reasonFor(row)?.let { chainName(row.chain) to it } }.toMap()
-            if (unchecked.isNotEmpty()) item(key = "refresh-problems") { RefreshProblemsCard(unchecked) }
             if (rows.isNotEmpty()) {
                 item(key = "basket-summary") {
                     val withDeals = Cents(visibleRows.filter { it.available != false }.sumOf { it.lineTotal?.value ?: 0 })
                     if (filter == null) {
-                        BasketSummaryCard(history.basket, withDeals)
+                        val perChain = rows.filter { it.priceCents != null && it.available != false }.groupBy { it.chain }
+                            .map { (chain, items) -> "${chainName(chain)} ${Cents(items.sumOf { it.lineTotal!!.value }).format()}" }
+                        BasketSummary(history.basket, withDeals, title = "Zusammen", below = perChain.takeIf { it.size > 1 }?.joinToString())
                     } else {
-                        BasketSummaryCard(history.byChain[filter] ?: BasketStats.EMPTY, withDeals, title = chainName(filter))
+                        BasketSummary(history.byChain[filter] ?: BasketStats.EMPTY, withDeals, title = chainName(filter))
+                    }
+                }
+                if (compareState == BasketCompareState.None) {
+                    item(key = "find-cheapest") {
+                        Button(onClick = { compareModel.start(rows.size) }, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp)) {
+                            Text("Günstigsten Markt finden")
+                        }
                     }
                 }
             }
             items(visibleRows, key = { it.productKey }) { row ->
-                BasketRowCard(
+                BasketRowView(
                     row,
                     stats = history.items[row.productKey],
                     source = history.sources[row.productKey],
@@ -450,13 +437,13 @@ private fun BasketScreen(container: AppContainer, platform: PlatformActions, onR
 
 /** Shops that didn't answer the last check, so their prices below may be old. */
 @Composable
-private fun RefreshProblemsCard(reasons: Map<String, String>) {
-    val colors = MaterialTheme.colorScheme
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)) {
-        Column(Modifier.padding(12.dp)) {
-            Text("⚠ Nicht alle Preise sind aktuell", style = MaterialTheme.typography.titleSmall)
+private fun RefreshProblems(reasons: Map<String, String>) {
+    Column {
+        Line()
+        Column(Modifier.padding(vertical = 14.dp)) {
+            Text("Nicht alle Preise sind aktuell", style = productStyle, color = MaterialTheme.colorScheme.error)
             reasons.forEach { (chain, reason) -> Text("$chain: $reason", style = MaterialTheme.typography.bodySmall) }
-            Text("Diese Produkte zeigen noch den letzten bekannten Preis.", style = MaterialTheme.typography.bodySmall)
+            Quiet("Diese Produkte zeigen noch den letzten bekannten Preis.")
         }
     }
 }
@@ -480,6 +467,7 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        item { ScreenTitle("Einstellungen") }
         item { BundeslandPicker(bundesland, onChoose = ::choose) }
         item {
             val chains = Chain.entries.filter { it.isPresentIn(bundesland) }.joinToString { chain ->
@@ -489,15 +477,14 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
                     SourceStatus.PRESENCE_ONLY -> " (keine Online-Preise)"
                 }
             }
-            Text("Ketten in ${bundesland.displayName}: $chains", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            Quiet("Körb sucht bei $chains.", modifier = Modifier.padding(top = 8.dp, bottom = 16.dp))
         }
         // Typed in with an earlier version. BILLA's shop gives no list of stores, so there is nothing to choose from,
         // and with a number it doesn't know, it finds no products at all.
         billaStore?.let { store ->
             item(key = "billa-store") {
-                Column(Modifier.padding(top = 16.dp)) {
-                    Text("BILLA-Filiale $store", style = MaterialTheme.typography.titleMedium)
-                    Text("Findet Körb bei BILLA nichts, liegt es wahrscheinlich an dieser Nummer.", style = MaterialTheme.typography.bodySmall)
+                SettingsSection("BILLA-Filiale $store") {
+                    Quiet("Findet Körb bei BILLA nichts, liegt es wahrscheinlich an dieser Nummer.")
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -506,17 +493,16 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
                                 billaStore = null
                             }
                         },
+                        shape = MaterialTheme.shapes.small,
                         modifier = Modifier.padding(top = 8.dp),
                     ) { Text("Preise vom Online-Shop nehmen") }
                 }
             }
         }
-        if (missing.isNotEmpty()) {
-            item(key = "permissions") {
-                Column(Modifier.padding(top = 16.dp)) {
-                    Text("Tägliche Prüfung", style = MaterialTheme.typography.titleMedium)
-                    MissingPermission.entries.filter { it in missing }.forEach { MissingPermissionNote(it, platform) }
-                }
+        item(key = "daily") {
+            SettingsSection("Tägliche Prüfung") {
+                Quiet("Körb prüft deinen Korb und deine Aktionen täglich um 07:15 oder beim ersten Öffnen am Tag.")
+                MissingPermission.entries.filter { it in missing }.forEach { MissingPermissionNote(it, platform) }
             }
         }
         item { HistoryImportSettings(container, platform) }
@@ -524,9 +510,20 @@ private fun SettingsScreen(container: AppContainer, platform: PlatformActions) {
 }
 
 @Composable
+internal fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column {
+        Line()
+        Column(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 2.dp))
+            content()
+        }
+    }
+}
+
+@Composable
 private fun MissingPermissionNote(permission: MissingPermission, platform: PlatformActions) {
-    Text(permission.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-    TextButton(onClick = { platform.openSettings(permission) }) { Text(permission.button) }
+    Text(permission.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+    Link(permission.button) { platform.openSettings(permission) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -546,7 +543,8 @@ private fun BundeslandPicker(selected: Bundesland, onChoose: (Bundesland) -> Uni
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.exposedDropdownSize()) {
             Bundesland.entries.forEach { b ->
                 DropdownMenuItem(
-                    text = { Text((if (b == selected) "✓ " else "") + b.displayName) },
+                    text = { Text(b.displayName) },
+                    trailingIcon = if (b == selected) ({ Icon(Icons.Check, contentDescription = "ausgewählt") }) else null,
                     onClick = {
                         open = false
                         onChoose(b)
@@ -572,4 +570,15 @@ fun formatLocal(instant: Instant): String {
     val t = instant.toLocalDateTime(RefreshPolicy.ZONE)
     fun Int.two() = toString().padStart(2, '0')
     return "${t.day.two()}.${t.month.number.two()}. ${t.hour.two()}:${t.minute.two()}"
+}
+
+/** "heute um 07:15", "gestern um 07:15", "am 12.12. um 07:15" */
+internal fun formatChecked(instant: Instant, today: LocalDate = todayInVienna()): String {
+    val (day, time) = formatLocal(instant).split(' ')
+    val date = instant.toLocalDateTime(RefreshPolicy.ZONE).date
+    return when (date.daysUntil(today)) {
+        0 -> "heute"
+        1 -> "gestern"
+        else -> "am $day"
+    } + " um $time"
 }

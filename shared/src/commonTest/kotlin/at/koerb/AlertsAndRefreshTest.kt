@@ -85,7 +85,7 @@ class PriceChangeDetectorTest {
         val normal = PriceSnapshot(Cents(179))
         val deal = PriceSnapshot(Cents(179), promoText = "1+1 gratis")
         val event = assertIs<PriceEvent.TargetReached>(detector.detect(alarm, normal, deal).single())
-        assertEquals("🎯 Vollmilch 1 l · BILLA € 0,90 je Stück ab 2 Stk. (Ziel € 1,00)", NotificationComposer.line(event))
+        assertEquals("↓ Vollmilch 1 l · BILLA € 0,90 je Stück ab 2 Stk. (Ziel € 1,00)", NotificationComposer.line(event))
         assertTrue(detector.detect(alarm, deal, deal).isEmpty()) // said once
         assertTrue(detector.detect(alarm, deal, normal).isEmpty())
         val single = assertIs<PriceEvent.TargetReached>(detector.detect(alarm, normal, PriceSnapshot(Cents(99), promoText = "1+1 gratis")).single())

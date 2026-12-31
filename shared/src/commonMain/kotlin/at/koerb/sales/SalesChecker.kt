@@ -170,6 +170,6 @@ object SalesNotification {
         val percent = offer.discountPercent?.let { " (−$it %)" }.orEmpty()
         val deal = offer.multiBuy
         val price = if (deal != null) "${deal.pricePerItem.format()} je Stück ab ${deal.quantity} Stk." else offer.price.format()
-        return "🏷️ ${offer.product.name} · ${line.chain.displayName} $price$percent"
+        return "${offer.product.name} · ${line.chain.displayName} $price$percent"
     }
 }

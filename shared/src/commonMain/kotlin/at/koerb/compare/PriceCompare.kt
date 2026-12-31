@@ -254,6 +254,14 @@ object SameProduct {
     }
 }
 
+/** "am günstigsten bei BILLA" in words, for the line under a product's name. */
+internal fun whereCheapest(winners: Set<Chain>, sellers: List<Chain>): String? = when {
+    winners.isNotEmpty() && winners.size == sellers.size -> "bei ${namesOf(winners)} gleich teuer"
+    winners.isNotEmpty() -> "am günstigsten bei ${namesOf(winners)}"
+    sellers.size == 1 -> "nur bei ${sellers.single().displayName} gefunden"
+    else -> null
+}
+
 data class ChainPrice(val chain: Chain, val match: SameProductMatch?, val error: String?)
 
 /** One product's price in every chain, cheapest first (like a price comparison site). */
@@ -274,6 +282,13 @@ data class ProductComparison(val reference: Offer, val chains: List<ChainPrice>)
 
     /** Every chain that sells it today asks the same. */
     val samePriceEverywhere: Boolean get() = winners.size == chains.count { it.match?.offer?.available == true } && winners.isNotEmpty()
+
+    /** Where to buy it, for the line under its name; null when nobody sells it today. */
+    val summary: String?
+        get() {
+            val sellers = chains.filter { it.match?.offer?.available == true }.map { it.chain }
+            return whereCheapest(winners, sellers)
+        }
 
     companion object {
         /**

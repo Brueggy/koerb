@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -15,9 +16,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import at.koerb.AppContainer
 import at.koerb.PlatformActions
+import at.koerb.compare.namesOf
 import at.koerb.data.KoerbRepository
 import at.koerb.model.Bundesland
 import at.koerb.model.Chain
@@ -83,23 +85,26 @@ internal fun SalesScreen(container: AppContainer, platform: PlatformActions, onR
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = model::choose, enabled = model.progress == null) { Text("Auswählen") }
-            if (lines.isNotEmpty()) Button(onClick = model::checkNow, enabled = model.progress == null) { Text("Jetzt prüfen") }
+        ScreenTitle("Aktionen") {
+            if (lines.isNotEmpty()) {
+                TextButton(onClick = model::choose, enabled = model.progress == null) { Text("Auswählen") }
+                TextButton(onClick = model::checkNow, enabled = model.progress == null) { Text("Jetzt prüfen") }
+            }
         }
         if (lines.isEmpty()) {
             Text(
                 "Folge Marken wie BILLA Bio oder SPAR Natur*pur, oder allen Aktionen von ${namesOf(listed)}. Körb sieht einmal am Tag " +
                     "nach, zeigt hier alles, was in Aktion ist, und meldet Neues.",
-                modifier = Modifier.padding(top = 16.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
             )
+            Button(onClick = model::choose, enabled = model.progress == null, shape = MaterialTheme.shapes.small) { Text("Marken und Geschäfte auswählen") }
             return@Column
         }
         model.progress?.let { (done, total) ->
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            Text(if (total > 0) "${minOf(done + 1, total)} von $total wird geprüft …" else "Wird geprüft …", style = MaterialTheme.typography.bodySmall)
+            Quiet(if (total > 0) "${minOf(done + 1, total)} von $total wird geprüft …" else "Wird geprüft …", modifier = Modifier.padding(top = 4.dp))
         }
-        model.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+        model.message?.let { Quiet(it, modifier = Modifier.padding(top = 4.dp)) }
         if (lines.size > 1) {
             // a product can belong to a followed brand and to a followed store
             val total = remember(lines) { lines.flatMapTo(HashSet()) { line -> line.current.map { it.offer.product.key } }.size }
@@ -122,10 +127,14 @@ internal fun SalesScreen(container: AppContainer, platform: PlatformActions, onR
                 // a product can belong to two followed brands, so its key alone isn't unique
                 items(followedLine.current + followedLine.upcoming, key = { "$key/${it.offer.product.key.asString()}" }) { sale ->
                     val percent = sale.offer.discountPercent?.takeIf { '%' !in sale.offer.promoText.orEmpty() }
-                    OfferCard(
+                    val product = sale.offer.product
+                    OfferRow(
                         sale.offer,
-                        note = listOfNotNull("neu".takeIf { followedLine.isNew(sale) }, percent?.let { "−$it\u00A0%" }).joinToString(" · ").ifEmpty { null },
-                        inBasket = sale.offer.product.key.asString() in inBasket,
+                        title = product.name,
+                        notes = listOfNotNull(product.quantity?.label(), scopeNote(product.key.chain, sale.offer.scope)),
+                        isNew = followedLine.isNew(sale),
+                        percent = percent,
+                        inBasket = product.key.asString() in inBasket,
                         onToggleBasket = toggleBasket,
                     )
                 }
@@ -136,22 +145,21 @@ internal fun SalesScreen(container: AppContainer, platform: PlatformActions, onR
 
 @Composable
 private fun LineHeader(followed: FollowedLine) {
-    val small = MaterialTheme.typography.bodySmall
-    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
-        Text(followed.line.title, style = MaterialTheme.typography.titleMedium)
-        if (followed.lastCheckedAt != null || followed.error == null) Text(followed.summary(), style = MaterialTheme.typography.bodyMedium)
-        followed.error?.let { Text("${followed.line.chain.displayName}: $it", style = small, color = MaterialTheme.colorScheme.error) }
-        followed.lastCheckedAt?.let { Text("Stand ${formatLocal(it)}", style = small) }
+    val line = followed.line
+    Column(Modifier.padding(top = 14.dp, bottom = 12.dp)) {
+        Text(line.label, style = MaterialTheme.typography.headlineSmall)
+        // "SPAR Natur*pur" says it already
+        val chain = line.chain.displayName.takeIf { !line.wholeStore && !line.label.contains(it, ignoreCase = true) }
+        val text = followed.summary().takeIf { followed.lastCheckedAt != null || followed.error == null }
+        listOfNotNull(chain, text).takeIf { it.isNotEmpty() }?.let { Quiet(it.joinToString(": ")) }
+        followed.error?.let { Text("${line.chain.displayName}: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        followed.lastCheckedAt?.let { Quiet("Geprüft ${formatChecked(it)}") }
         if (!followed.complete) {
-            val more = if (followed.line.wholeStore) "Es gibt noch mehr Aktionen" else "Die Marke hat noch mehr Produkte"
-            Text("$more. Körb sieht nur die ersten Seiten durch, um den Shop zu schonen.", style = small)
+            val more = if (line.wholeStore) "Es gibt noch mehr Aktionen" else "Die Marke hat noch mehr Produkte"
+            Quiet("$more. Körb sieht nur die ersten Seiten durch, um den Shop zu schonen.")
         }
     }
 }
-
-/** "Lidl und PENNY" */
-private fun namesOf(chains: List<Chain>): String =
-    chains.map { it.displayName }.let { names -> if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString(", ") + " und " + names.last() }
 
 /** What to follow: the known own brands of each chain, any other name, or the whole store if its shop lists all sales ([listed]). */
 @Composable
@@ -176,13 +184,12 @@ private fun LineChooser(
     val followedKeys = followed.mapTo(HashSet()) { it.key }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item(key = "intro") {
-            Column(Modifier.padding(top = 12.dp)) {
-                Button(onClick = onDone) { Text("Fertig") }
-                Text(
+            Column {
+                BackTitle("Was willst du verfolgen?", onDone, backTo = "Fertig")
+                Quiet(
                     "Folge einzelnen Marken oder allen Aktionen von ${namesOf(listed)} (bei SPAR und Lidl nur Essen und Trinken). " +
                         "Höchstens ${SaleLine.MAX_PER_CHAIN} je Kette, damit die Shops nicht zu viele Anfragen bekommen.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
         }
@@ -199,10 +206,11 @@ private fun LineChooser(
                             selected = selected,
                             onClick = { onFollow(line, !selected) },
                             enabled = selected || !full,
-                            label = { Text(if (selected) "✓ ${line.name}" else line.name) },
+                            label = { Text(line.name) },
+                            leadingIcon = if (selected) ({ Icon(Icons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }) else null,
                         )
                     }
-                    AssistChip(onClick = { addTo = chain }, enabled = !full, label = { Text("+ andere Marke") })
+                    AssistChip(onClick = { addTo = chain }, enabled = !full, label = { Text("andere Marke") }, leadingIcon = { Icon(Icons.Plus, contentDescription = null, modifier = Modifier.size(18.dp)) })
                 }
             }
         }
